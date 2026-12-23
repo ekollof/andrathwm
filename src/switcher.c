@@ -48,8 +48,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <xcb/xcb.h>
-#include <cairo/cairo.h>
+#include <cairo/cairo.h> /* XCB types arrive via platform.h (awm.h) */
 #include <cairo/cairo-xcb.h>
 #include <gtk/gtk.h>
 #include <gdk/gdkx.h>
