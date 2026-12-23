@@ -10,7 +10,8 @@ BUILDDIR = build
 
 # Drawing backend: pure Cairo backend (src/drw_cairo.c) is the default.
 # Use 'make DRW_LEGACY=1' to fall back to the hybrid XCB+Cairo backend (src/drw.c).
-# Both implement the same drw.h API; no callers need to change.
+# Note: drw.c does not yet implement drw_draw_statusd(), so DRW_LEGACY=1
+# currently fails to link. Use the default backend.
 ifdef DRW_LEGACY
 DRW_SRC = drw.c
 else
