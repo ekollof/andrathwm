@@ -19,7 +19,7 @@
 /* Pull in all required type definitions. */
 #include "../src/awm.h"
 #include "../src/wmstate.h"
-#include "../src/drw.h"
+#include "../src/render.h" /* drw.h renamed by backend-abstraction */
 #include "../src/systray.h"
 #include "../src/monitor.h"
 #include "../src/client.h"
@@ -38,9 +38,9 @@ char            stext[STATUS_TEXT_LEN];
 int             restart          = 0;
 int             barsdirty        = 0;
 int             launcher_visible = 0;
-xcb_window_t    launcher_xwin    = 0;
-xcb_timestamp_t last_event_time  = 0;
-void (*handler[LASTEvent])(xcb_generic_event_t *);
+WinId           launcher_xwin    = 0;
+WmTimestamp     last_event_time  = 0;
+void (*handler[19])(AwmEvent *);
 
 /* Platform context — zero-initialised; tests do not open an X connection. */
 PlatformCtx g_plat = {
@@ -117,10 +117,11 @@ die(const char *fmt, ...)
 }
 
 /* -------------------------------------------------------------------------
- * Stubs for drw.h functions (drawbar / updatebars call these).
+ * RenderBackend stubs (drw_* became vtable slots; drawbar/updatebars
+ * call these).  Tested paths never draw, so bodies satisfy the linker.
  * ---------------------------------------------------------------------- */
-Clr *
-drw_scm_create(Drw *d, char *clrnames[], size_t clrcount)
+static Clr *
+stub_scm_create(AwmSurface *d, char *clrnames[], size_t clrcount)
 {
 	(void) d;
 	(void) clrnames;
@@ -128,16 +129,16 @@ drw_scm_create(Drw *d, char *clrnames[], size_t clrcount)
 	return NULL;
 }
 
-void
-drw_setscheme(Drw *d, Clr *scm)
+static void
+stub_setscheme(AwmSurface *d, Clr *scm)
 {
 	(void) d;
 	(void) scm;
 }
 
-void
-drw_rect(Drw *d, int x, int y, unsigned int w, unsigned int h, int filled,
-    int invert)
+static void
+stub_rect(AwmSurface *d, int x, int y, unsigned int w, unsigned int h,
+    int filled, int invert)
 {
 	(void) d;
 	(void) x;
@@ -148,8 +149,8 @@ drw_rect(Drw *d, int x, int y, unsigned int w, unsigned int h, int filled,
 	(void) invert;
 }
 
-int
-drw_text(Drw *d, int x, int y, unsigned int w, unsigned int h,
+static int
+stub_text(AwmSurface *d, int x, int y, unsigned int w, unsigned int h,
     unsigned int lpad, const char *text, int invert)
 {
 	(void) d;
@@ -163,8 +164,8 @@ drw_text(Drw *d, int x, int y, unsigned int w, unsigned int h,
 	return 0;
 }
 
-void
-drw_pic(Drw *d, int x, int y, unsigned int w, unsigned int h,
+static void
+stub_pic(AwmSurface *d, int x, int y, unsigned int w, unsigned int h,
     cairo_surface_t *surface)
 {
 	(void) d;
@@ -175,9 +176,9 @@ drw_pic(Drw *d, int x, int y, unsigned int w, unsigned int h,
 	(void) surface;
 }
 
-int
-drw_draw_statusd(
-    Drw *d, int x, int y, unsigned int w, unsigned int h, const char *text)
+static int
+stub_draw_statusd(AwmSurface *d, int x, int y, unsigned int w, unsigned int h,
+    const char *text)
 {
 	(void) d;
 	(void) x;
@@ -188,16 +189,17 @@ drw_draw_statusd(
 	return 0;
 }
 
-unsigned int
-drw_fontset_getwidth(Drw *d, const char *text)
+static unsigned int
+stub_fontset_getwidth(AwmSurface *d, const char *text)
 {
 	(void) d;
 	(void) text;
 	return 0;
 }
 
-void
-drw_map(Drw *d, xcb_window_t win, int x, int y, unsigned int w, unsigned int h)
+static void
+stub_map(AwmSurface *d, xcb_window_t win, int x, int y, unsigned int w,
+    unsigned int h)
 {
 	(void) d;
 	(void) win;
@@ -207,9 +209,98 @@ drw_map(Drw *d, xcb_window_t win, int x, int y, unsigned int w, unsigned int h)
 	(void) h;
 }
 
+static RenderBackend stub_render_backend = {
+	.scm_create       = stub_scm_create,
+	.setscheme        = stub_setscheme,
+	.rect             = stub_rect,
+	.text             = stub_text,
+	.pic              = stub_pic,
+	.draw_statusd     = stub_draw_statusd,
+	.fontset_getwidth = stub_fontset_getwidth,
+	.map              = stub_map,
+};
+
+RenderBackend *g_render_backend = &stub_render_backend;
+WmBackend     *g_wm_backend     = NULL; /* tested paths never dereference */
+
+/* -------------------------------------------------------------------------
+ * wm_properties stubs (ewmh.c equivalents, backend-abstraction layer).
+ * ---------------------------------------------------------------------- */
+void
+wmprop_setup(void)
+{
+}
+
+void
+wmprop_set_focus(Client *c)
+{
+	(void) c;
+}
+
+void
+wmprop_update_client_list(void)
+{
+}
+
+void
+wmprop_update_current_desktop(void)
+{
+}
+
+void
+wmprop_set_wm_state(Client *c)
+{
+	(void) c;
+}
+
+void
+wmprop_set_client_desktop(Client *c)
+{
+	(void) c;
+}
+
+void
+wmprop_update_workarea(Monitor *m)
+{
+	(void) m;
+}
+
+int
+wmprop_send_event(xcb_window_t w, xcb_atom_t proto, int mask, long d0, long d1,
+    long d2, long d3, long d4)
+{
+	(void) w;
+	(void) proto;
+	(void) mask;
+	(void) d0;
+	(void) d1;
+	(void) d2;
+	(void) d3;
+	(void) d4;
+	return 0;
+}
+
+void
+switcher_client_removed(Client *c)
+{
+	(void) c;
+}
+
 /* -------------------------------------------------------------------------
  * Stubs for monitor.h functions called by client.c but not under test.
  * ---------------------------------------------------------------------- */
+void
+updatebarpos(Monitor *m)
+{
+	(void) m;
+}
+
+void
+resizebarwin(Monitor *m)
+{
+	(void) m;
+}
+
 void
 arrange(Monitor *m)
 {
