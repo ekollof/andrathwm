@@ -80,10 +80,17 @@ This build includes the following enhancements over vanilla dwm:
 
 ## Requirements
 
-awm is **Xlib-free**. It uses XCB directly for all X11 protocol communication.
-No `libX11`, `libXinerama`, `libXrandr`, or `libXss` are needed.
+The `awm` core and the `xidle` utility use XCB directly for all X11 protocol
+communication. No direct `libXinerama`, `libXrandr`, or `libXss` are needed.
+The `awm-ui` GTK helper is the exception: it includes `<gdk/gdkx.h>` and the
+`Makefile` links it with `-lX11-xcb`, so the `libX11-xcb` development files
+are a build dependency (usually pulled in by the GTK development package,
+listed explicitly below).
 
 ### Build dependencies
+
+Build tools: `clang` (`CC = clang` in `config.mk`), GNU make (`gmake` on
+BSD), and `pkg-config`/`pkgconf`.
 
 | Library | Purpose |
 |---------|---------|
@@ -92,15 +99,18 @@ No `libX11`, `libXinerama`, `libXrandr`, or `libXss` are needed.
 | `xcb-composite`, `xcb-damage`, `xcb-xfixes`, `xcb-shape`, `xcb-render`, `xcb-present` | Compositor extensions |
 | `xcb-screensaver` | Idle detection (`xidle`) |
 | `xkbcommon` | Keysym names |
+| `X11-xcb` | `awm-ui` only: GDK X11 backend (`<gdk/gdkx.h>`) |
 | `EGL`, `GL` | Compositor EGL/GL backend |
 | `pangocairo`, `cairo` | Text rendering and drawing |
 | `gtk-3`, `gdk-3`, `gdk-pixbuf-2` | Launcher and SNI menu UI |
 | `librsvg-2` | SVG icon rasterisation |
-| `dbus-1`, `glib-2` | D-Bus / SNI / event loop |
+| `dbus-1`, `glib-2`, `gio-2.0`, `gio-unix-2.0` | D-Bus / SNI / event loop (GLib dev package) |
 
 **Debian/Ubuntu:**
 ```sh
 sudo apt-get install \
+    clang make pkg-config \
+    libx11-dev \
     libxcb1-dev libxcb-icccm4-dev libxcb-randr0-dev libxcb-keysyms1-dev \
     libxcb-xinerama0-dev libxcb-cursor-dev libxcb-render-util0-dev \
     libxcb-composite0-dev libxcb-damage0-dev libxcb-xfixes0-dev \
@@ -111,23 +121,39 @@ sudo apt-get install \
     libgtk-3-dev librsvg2-dev libdbus-1-dev libglib2.0-dev
 ```
 
+(`libx11-dev` provides `Xlib-xcb.h` and `libX11-xcb.so` for `awm-ui`.)
+
 **Arch Linux:**
 ```sh
-sudo pacman -S \
+sudo pacman -S base-devel clang pkgconf \
     libxcb xcb-util-wm xcb-util-keysyms xcb-util-cursor xcb-util-renderutil \
-    xkbcommon mesa \
+    libxkbcommon libx11 libglvnd mesa \
     pango cairo \
     gtk3 librsvg dbus glib2
 ```
 
+(Note: the Arch package is `libxkbcommon`, not `xkbcommon` — that is the
+pkg-config module name. `libx11` provides `Xlib-xcb.h`/`libX11-xcb.so` and
+`libglvnd` provides the `EGL`/`GL` headers and libraries.)
+
 **FreeBSD:**
 ```sh
 pkg install \
+    gmake pkgconf \
     libxcb xcb-util-wm xcb-util-keysyms xcb-util-cursor xcb-util-renderutil \
-    libxkbcommon mesa-libs \
+    libxkbcommon libX11 libglvnd mesa-libs \
     pango cairo \
     gtk3 librsvg2 dbus glib
 ```
+
+Last verified build: Omarchy (Arch-based) with clang 23.1.7, GLib 2.90.2,
+GTK 3.24.52 — `make` produces `awm`, `awm-ui`, and `xidle` with zero
+warnings. Recent GLib headers use `__COUNTER__` in `G_LIKELY`/`G_UNLIKELY`
+when optimizing; with clang `-std=c11 -pedantic -Werror` that is reported as
+a C2y extension in the system headers. `config.mk` therefore passes
+`-Wno-c2y-extensions` (`-Wno-unknown-warning-option` first, for older clang
+versions that do not know the flag). If you override `CFLAGS`, keep both
+flags or the build will fail in the GLib headers.
 
 ## Installation
 
@@ -152,6 +178,10 @@ This will install:
 make              # default: drw_cairo.c backend (pure Cairo, no XCB in hot path)
 make DRW_LEGACY=1 # use original drw.c (XCB + Cairo) — deprecated, will be removed in feature/backend-abstraction
 ```
+
+`DRW_LEGACY=1` does not currently link: `src/drw.c` does not implement
+`drw_draw_statusd()` (only `src/drw_cairo.c` does), so the legacy backend is
+broken until it is ported or removed. Use the default build.
 
 ### Optional Features
 

@@ -73,7 +73,11 @@ endif
 # Uncomment to enable debug logging (icon rendering, etc.):
 #CPPFLAGS += -DAWM_DEBUG
 #CFLAGS   = -g -std=c99 -pedantic -Wall -O0 ${INCS} ${CPPFLAGS}
-CFLAGS   = -g3 -std=c11 -pedantic -Werror -Wall -Wno-deprecated-declarations -Os ${INCS} ${CPPFLAGS}
+# -Wno-c2y-extensions: GLib headers use __COUNTER__ in G_LIKELY/G_UNLIKELY
+# (optimised builds); clang -std=c11 -pedantic -Werror otherwise errors in
+# system headers. -Wno-unknown-warning-option first: older clang without
+# -Wc2y-extensions must not error on the unknown flag.
+CFLAGS   = -g3 -std=c11 -pedantic -Werror -Wall -Wno-deprecated-declarations -Wno-unknown-warning-option -Wno-c2y-extensions -Os ${INCS} ${CPPFLAGS}
 LDFLAGS  = ${LIBS}
 
 # Solaris
