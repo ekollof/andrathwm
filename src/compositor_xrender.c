@@ -120,6 +120,8 @@ xrender_init(void)
 			    (int) perr->error_code);
 			free(perr);
 			xr.back_pixmap = 0;
+			xcb_render_free_picture(xc, xr.target);
+			xr.target = 0;
 			return -1;
 		}
 	}
@@ -577,17 +579,18 @@ xrender_capture_thumb(CompWin *cw, int max_w, int max_h)
 		    xc, src_pict, (uint16_t) (sizeof(filter) - 1), filter, 0, NULL);
 	}
 
-	/* Destination pixmap at thumbnail size (root depth) */
-	dst_fmt = xr_find_visual_format(xcb_screen_root_visual(xc, screen));
+	/* Destination pixmap at thumbnail size, depth 32: reading a 24bpp
+	 * ZPixmap back would yield ~3 bytes/pixel and fail the stride*height
+	 * length check below on every normal 24-bit root. */
+	dst_fmt = xr_find_format_for_depth(32);
 	if (!dst_fmt)
 		goto out;
 
 	dst_pixmap = xcb_generate_id(xc);
 	{
-		uint8_t dst_depth = (uint8_t) xcb_screen_root_depth(xc, screen);
 		xcb_void_cookie_t    ck;
 		xcb_generic_error_t *err;
-		ck = xcb_create_pixmap_checked(xc, dst_depth, dst_pixmap,
+		ck = xcb_create_pixmap_checked(xc, 32, dst_pixmap,
 		    (xcb_drawable_t) root, (uint16_t) tw, (uint16_t) th);
 		xcb_flush(xc);
 		err = xcb_request_check(xc, ck);

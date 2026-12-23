@@ -478,7 +478,8 @@ on_card_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
 	int            h   = gtk_widget_get_allocated_height(widget);
 
 	assert(e != NULL);
-	assert(e->c != NULL);
+	/* e->c may be NULL if the window died while the switcher was open
+	 * (switcher_client_removed); draw the card without icon/title. */
 
 	/* Find our index */
 	for (int i = 0; i < sw_nentries; i++) {
@@ -537,7 +538,7 @@ on_card_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
 
 	/* Icon */
 	int icon_drawn_w = 0;
-	if (e->c->icon) {
+	if (e->c && e->c->icon) {
 		cairo_surface_type_t stype      = cairo_surface_get_type(e->c->icon);
 		int                  icon_src_w = 0, icon_src_h = 0;
 		if (stype == CAIRO_SURFACE_TYPE_IMAGE) {
@@ -572,7 +573,7 @@ on_card_draw(GtkWidget *widget, cairo_t *cr, gpointer data)
 		if (txt_w > 0 && drw && drw->fonts && drw->fonts->desc) {
 			PangoLayout *layout = pango_cairo_create_layout(cr);
 			pango_layout_set_font_description(layout, drw->fonts->desc);
-			pango_layout_set_text(layout, e->c->name, -1);
+			pango_layout_set_text(layout, e->c ? e->c->name : "", -1);
 			pango_layout_set_width(layout, txt_w * PANGO_SCALE);
 			pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
 			pango_layout_set_single_paragraph_mode(layout, TRUE);
@@ -1052,6 +1053,19 @@ switcher_active(void)
 	return sw_active;
 }
 
+void
+switcher_client_removed(Client *c)
+{
+	if (!c)
+		return;
+	for (int i = 0; i < sw_nentries; i++) {
+		if (sw_entries[i].c == c) {
+			sw_entries[i].c  = NULL;
+			sw_entries[i].cw = NULL;
+		}
+	}
+}
+
 #else /* !COMPOSITOR */
 
 /* Stub implementations when compositor is disabled */
@@ -1100,6 +1114,11 @@ int
 switcher_active(void)
 {
 	return 0;
+}
+void
+switcher_client_removed(Client *c)
+{
+	(void) c;
 }
 
 #endif /* COMPOSITOR */

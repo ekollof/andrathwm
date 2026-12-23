@@ -17,6 +17,11 @@
 /* Configuration from awm config.h */
 extern const unsigned int dbustimeout;
 
+/* Async calls use a generous finite timeout (dbustimeout is tuned for the
+ * blocking helpers): a peer that never replies must not retain the pending
+ * call and its callback context forever. */
+#define DBUS_ASYNC_TIMEOUT_MS 5000
+
 /* ============================================================================
  * Async Callback Management
  * ============================================================================
@@ -125,7 +130,8 @@ dbus_helper_call_method_async(DBusConnection *conn, const char *service,
 	if (!msg)
 		return 0;
 
-	if (!dbus_connection_send_with_reply(conn, msg, &pending, -1)) {
+	if (!dbus_connection_send_with_reply(
+	    conn, msg, &pending, DBUS_ASYNC_TIMEOUT_MS)) {
 		dbus_message_unref(msg);
 		return 0;
 	}
@@ -221,7 +227,8 @@ dbus_helper_get_property_string_async(DBusConnection *conn,
 	dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &interface);
 	dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &property);
 
-	if (!dbus_connection_send_with_reply(conn, msg, &pending, -1)) {
+	if (!dbus_connection_send_with_reply(
+	    conn, msg, &pending, DBUS_ASYNC_TIMEOUT_MS)) {
 		dbus_message_unref(msg);
 		return 0;
 	}
@@ -306,7 +313,8 @@ dbus_helper_get_property_int_async(DBusConnection *conn, const char *service,
 	dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &interface);
 	dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &property);
 
-	if (!dbus_connection_send_with_reply(conn, msg, &pending, -1)) {
+	if (!dbus_connection_send_with_reply(
+	    conn, msg, &pending, DBUS_ASYNC_TIMEOUT_MS)) {
 		dbus_message_unref(msg);
 		return 0;
 	}
@@ -343,7 +351,8 @@ dbus_helper_get_all_properties_async(DBusConnection *conn, const char *service,
 	dbus_message_iter_init_append(msg, &args);
 	dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &interface);
 
-	if (!dbus_connection_send_with_reply(conn, msg, &pending, -1)) {
+	if (!dbus_connection_send_with_reply(
+	    conn, msg, &pending, DBUS_ASYNC_TIMEOUT_MS)) {
 		dbus_message_unref(msg);
 		return 0;
 	}

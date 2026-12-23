@@ -103,9 +103,10 @@ extern AWMState g_awm;
 
 /* Iterate over all monitors.  var must be declared as Monitor * before use.
  * _femi is a hidden loop index; the body sees var as a valid Monitor *. */
-#define FOR_EACH_MON(var)                                 \
-	for (int _femi = 0; _femi < (int) g_awm.n_monitors && \
-	     ((var) = &g_awm.monitors[_femi], 1);             \
+#define FOR_EACH_MON(var)                                         \
+	for (int _femi = ((var) = NULL, 0);                           \
+	     _femi < (int) g_awm.n_monitors &&                        \
+	     ((var) = &g_awm.monitors[_femi], 1);                     \
 	     _femi++)
 
 /* -------------------------------------------------------------------------

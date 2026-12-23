@@ -83,7 +83,7 @@ icon_alias_hash(const char *s)
 	unsigned int h = 5381;
 	int          c;
 	while ((c = *s++))
-		h = ((h << 5) + h) + (unsigned char) tolower(c);
+		h = ((h << 5) + h) + (unsigned char) tolower((unsigned char) c);
 	return h % ICON_ALIAS_BUCKETS;
 }
 

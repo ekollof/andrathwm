@@ -268,6 +268,8 @@ compositor_init(GMainContext *ctx)
 		awm_warn("compositor: failed to get overlay window");
 		xcb_composite_unredirect_subwindows(
 		    xc, (xcb_window_t) root, XCB_COMPOSITE_REDIRECT_MANUAL);
+		free((void *) comp.render_formats);
+		comp.render_formats = NULL;
 		return -1;
 	}
 
@@ -294,6 +296,8 @@ compositor_init(GMainContext *ctx)
 		xcb_composite_release_overlay_window(xc, (xcb_window_t) root);
 		xcb_composite_unredirect_subwindows(
 		    xc, (xcb_window_t) root, XCB_COMPOSITE_REDIRECT_MANUAL);
+		free((void *) comp.render_formats);
+		comp.render_formats = NULL;
 		return -1;
 	}
 
@@ -1190,6 +1194,8 @@ compositor_notify_screen_resize(void)
 	}
 
 	comp.backend->notify_resize();
+	if (!comp.active)
+		return; /* backend failed on resize and tore down (unredirected) */
 	comp_update_overlay_shape();
 	compositor_damage_all();
 }
@@ -1746,7 +1752,28 @@ compositor_handle_event(xcb_generic_event_t *ev)
 					 * window being dragged is often 0 (bottom of the
 					 * X stack), and would spuriously bury it.  Never
 					 * let ConfigureNotify alter the compositor paint
-					 * order for client windows. */
+					 * order for client windows.
+					 *
+					 * Geometry must still be synced: clients can
+					 * move/resize themselves via ConfigureRequest
+					 * (events.c applies it directly, bypassing
+					 * resizeclient → compositor_configure_window),
+					 * and repaint would otherwise keep drawing the
+					 * pixmap at the stale rect. */
+					int resized =
+					    (cev->width != cw->w || cev->height != cw->h);
+
+					comp_dirty_add_rect(cw->x, cw->y,
+					    cw->w + 2 * cw->bw, cw->h + 2 * cw->bw);
+					cw->x  = cev->x;
+					cw->y  = cev->y;
+					cw->w  = cev->width;
+					cw->h  = cev->height;
+					cw->bw = cev->border_width;
+
+					if (cw->redirected && resized)
+						comp_refresh_pixmap(cw);
+
 					schedule_repaint();
 					return;
 				}
@@ -1780,6 +1807,13 @@ compositor_handle_event(xcb_generic_event_t *ev)
 				if (cw->win == dev->window) {
 					int was_bypassed = !cw->redirected;
 
+					/* Clear back-pointer before free (as in
+					 * compositor_remove_window): during a mouse grab
+					 * the deferred unmanage() has not run yet, so
+					 * c->cw would otherwise dangle into this freed
+					 * CompWin on the next motion event. */
+					if (cw->client)
+						cw->client->cw = NULL;
 					comp_dirty_add_rect(
 					    cw->x, cw->y, cw->w + 2 * cw->bw, cw->h + 2 * cw->bw);
 					if (prev)

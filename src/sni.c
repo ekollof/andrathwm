@@ -66,6 +66,11 @@ typedef struct {
 SNIWatcher            *sni_watcher    = NULL;
 static DBusDispatcher *sni_dispatcher = NULL;
 
+/* Monotonic generation source: every new item gets a fresh generation so a
+ * stale async context can never match a recycled allocation (calloc would
+ * otherwise restart every item at generation 0). */
+static uint32_t sni_next_generation = 0;
+
 /* awm globals - set during sni_init() */
 static xcb_connection_t *sni_xc = NULL; /* WM connection: window management */
 static xcb_connection_t *sni_cairo_xcb =
@@ -104,7 +109,18 @@ static void sni_menu_item_activated(int item_id, SNIItem *item);
 static void
 sni_menu_item_activated_cb(int item_id, void *data)
 {
-	sni_menu_item_activated(item_id, (SNIItem *) data);
+	SNIItem *item = (SNIItem *) data;
+	SNIItem *p;
+
+	/* The item may have been removed (and freed) while the menu was open;
+	 * only activate if it is still on the live list. */
+	if (item && sni_watcher) {
+		for (p = sni_watcher->items; p; p = p->next)
+			if (p == item)
+				break;
+		if (p == item)
+			sni_menu_item_activated(item_id, item);
+	}
 	sni_current_menu_item = NULL;
 	sni_menu_pending      = 0;
 }
@@ -416,6 +432,31 @@ sni_register_host(void)
  * ============================================================================
  */
 
+/* Emit a watcher signal with a single string (service) argument. */
+static void
+sni_emit_watcher_signal(const char *name, const char *service)
+{
+	DBusMessage *signal;
+
+	if (!sni_watcher || !sni_watcher->conn || !name || !service)
+		return;
+
+	signal = dbus_helper_create_signal(
+	    WATCHER_OBJECT_PATH, WATCHER_INTERFACE, name);
+	if (!signal)
+		return;
+
+	{
+		DBusMessageIter args;
+		dbus_message_iter_init_append(signal, &args);
+		dbus_message_iter_append_basic(
+		    &args, DBUS_TYPE_STRING, &service);
+	}
+	dbus_connection_send(sni_watcher->conn, signal, NULL);
+	dbus_connection_flush(sni_watcher->conn);
+	dbus_message_unref(signal);
+}
+
 static DBusHandlerResult
 sni_handle_register_item(DBusConnection *conn, DBusMessage *msg, void *data)
 {
@@ -430,10 +471,13 @@ sni_handle_register_item(DBusConnection *conn, DBusMessage *msg, void *data)
 		dbus_message_iter_get_basic(&args, &param);
 	}
 
-	/* Determine service and path */
+	/* Determine service and path.  The sender's unique bus name is kept
+	 * separately: signal handlers look items up by sender (unique name),
+	 * which differs from a well-known service name passed as parameter. */
+	const char *sender = dbus_message_get_sender(msg);
 	if (!param || param[0] == '/') {
 		/* Parameter is a path (or empty) - use sender as service */
-		service   = dbus_message_get_sender(msg);
+		service   = sender;
 		item_path = param ? param : "/StatusNotifierItem";
 	} else {
 		/* Parameter is a service name */
@@ -445,19 +489,11 @@ sni_handle_register_item(DBusConnection *conn, DBusMessage *msg, void *data)
 		/* Send reply FIRST before doing any D-Bus calls */
 		dbus_helper_send_reply(conn, msg);
 
-		/* Now add the item (which will make D-Bus calls) */
-		sni_add_item(service, item_path);
-
-		/* Emit signal */
-		DBusMessage *signal = dbus_helper_create_signal(WATCHER_OBJECT_PATH,
-		    WATCHER_INTERFACE, "StatusNotifierItemRegistered");
-		if (signal) {
-			dbus_message_iter_init_append(signal, &args);
-			dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &service);
-			dbus_connection_send(conn, signal, NULL);
-			dbus_connection_flush(conn);
-			dbus_message_unref(signal);
-		}
+		/* Now add the item (which will make D-Bus calls).  Only announce
+		 * items that were actually added (not duplicates/rejections). */
+		if (sni_add_item(service, item_path, sender))
+			sni_emit_watcher_signal(
+			    "StatusNotifierItemRegistered", service);
 
 		return DBUS_HANDLER_RESULT_HANDLED;
 	}
@@ -468,8 +504,21 @@ sni_handle_register_item(DBusConnection *conn, DBusMessage *msg, void *data)
 static DBusHandlerResult
 sni_handle_register_host(DBusConnection *conn, DBusMessage *msg, void *data)
 {
-	/* Already handled in sni_register_host, just reply */
+	const char     *service = NULL;
+	DBusMessageIter args;
+
+	if (dbus_message_iter_init(msg, &args) &&
+	    dbus_message_iter_get_arg_type(&args) == DBUS_TYPE_STRING)
+		dbus_message_iter_get_basic(&args, &service);
+	if (!service)
+		service = dbus_message_get_sender(msg);
+
 	dbus_helper_send_reply(conn, msg);
+
+	if (service) {
+		sni_watcher->host_registered = 1;
+		sni_emit_watcher_signal("StatusNotifierHostRegistered", service);
+	}
 	return DBUS_HANDLER_RESULT_HANDLED;
 }
 
@@ -500,9 +549,11 @@ sni_handle_properties_get(DBusConnection *conn, DBusMessage *msg, void *data)
 	reply = dbus_message_new_method_return(msg);
 	if (reply) {
 		DBusMessageIter iter, variant;
+		int             handled = 0;
 		dbus_message_iter_init_append(reply, &iter);
 
 		if (strcmp(property, "RegisteredStatusNotifierItems") == 0) {
+			handled = 1;
 			/* Return array of registered items */
 			dbus_message_iter_open_container(
 			    &iter, DBUS_TYPE_VARIANT, "as", &variant);
@@ -520,18 +571,33 @@ sni_handle_properties_get(DBusConnection *conn, DBusMessage *msg, void *data)
 			dbus_message_iter_close_container(&variant, &array);
 			dbus_message_iter_close_container(&iter, &variant);
 		} else if (strcmp(property, "IsStatusNotifierHostRegistered") == 0) {
+			handled = 1;
 			dbus_message_iter_open_container(
 			    &iter, DBUS_TYPE_VARIANT, "b", &variant);
 			dbus_message_iter_append_basic(
 			    &variant, DBUS_TYPE_BOOLEAN, &sni_watcher->host_registered);
 			dbus_message_iter_close_container(&iter, &variant);
 		} else if (strcmp(property, "ProtocolVersion") == 0) {
+			handled = 1;
 			int version = 0;
 			dbus_message_iter_open_container(
 			    &iter, DBUS_TYPE_VARIANT, "i", &variant);
 			dbus_message_iter_append_basic(
 			    &variant, DBUS_TYPE_INT32, &version);
 			dbus_message_iter_close_container(&iter, &variant);
+		}
+
+		if (!handled) {
+			DBusMessage *err = dbus_message_new_error(msg,
+			    "org.freedesktop.DBus.Properties.UnknownProperty",
+			    "No such property");
+			dbus_message_unref(reply);
+			if (err) {
+				dbus_connection_send(conn, err, NULL);
+				dbus_connection_flush(conn);
+				dbus_message_unref(err);
+			}
+			return DBUS_HANDLER_RESULT_HANDLED;
 		}
 
 		dbus_connection_send(conn, reply, NULL);
@@ -630,37 +696,42 @@ sni_find_item(const char *service)
 		return NULL;
 
 	for (item = sni_watcher->items; item; item = item->next) {
-		if (item->service && strcmp(item->service, service) == 0)
+		/* Match either the registered service name or the sender's
+		 * unique bus name (signal handlers look up by sender). */
+		if ((item->service && strcmp(item->service, service) == 0) ||
+		    (item->bus_name && strcmp(item->bus_name, service) == 0))
 			return item;
 	}
 
 	return NULL;
 }
 
-void
-sni_add_item(const char *service, const char *path)
+int
+sni_add_item(const char *service, const char *path, const char *bus_name)
 {
 	SNIItem *item;
 
 	if (!sni_watcher || !service)
-		return;
+		return 0;
 
 	if (sni_find_item(service))
-		return;
+		return 0;
 
 	if (sni_watcher->item_count >= SNI_MAX_ITEMS) {
 		awm_error("SNI: Maximum items reached (%d), rejecting %s",
 		    SNI_MAX_ITEMS, service);
-		return;
+		return 0;
 	}
 
 	item = calloc(1, sizeof(SNIItem));
 	if (!item)
-		return;
+		return 0;
 
-	item->service = strdup(service);
-	item->path    = strdup(path ? path : "/StatusNotifierItem");
-	item->status  = SNI_STATUS_PASSIVE;
+	item->service    = strdup(service);
+	item->bus_name   = strdup(bus_name ? bus_name : service);
+	item->path       = strdup(path ? path : "/StatusNotifierItem");
+	item->status     = SNI_STATUS_PASSIVE;
+	item->generation = ++sni_next_generation;
 
 	item->next         = sni_watcher->items;
 	sni_watcher->items = item;
@@ -669,12 +740,14 @@ sni_add_item(const char *service, const char *path)
 	awm_info(
 	    "SNI: StatusNotifier item registered: %s at %s (properties pending)",
 	    service, item->path);
+	return 1;
 }
 
 void
 sni_remove_item(SNIItem *item)
 {
 	SNIItem **p;
+	int       found = 0;
 
 	if (!sni_watcher || !item)
 		return;
@@ -682,14 +755,30 @@ sni_remove_item(SNIItem *item)
 	/* Remove from list */
 	for (p = &sni_watcher->items; *p; p = &(*p)->next) {
 		if (*p == item) {
-			*p = item->next;
+			*p    = item->next;
+			found = 1;
 			sni_watcher->item_count--;
 			break;
 		}
 	}
 
+	/* If a menu was open for this item, pop it down first: its activation
+	 * callback data points at this item, which is about to be freed.
+	 * menu_hide() runs the dismiss callback, clearing the globals. */
+	if (sni_current_menu_item == item) {
+		if (sni_menu)
+			menu_hide(sni_menu);
+		sni_current_menu_item = NULL;
+		sni_menu_pending      = 0;
+	}
+
+	if (found)
+		sni_emit_watcher_signal(
+		    "StatusNotifierItemUnregistered", item->service);
+
 	/* Clean up item */
 	free(item->service);
+	free(item->bus_name);
 	free(item->path);
 	free(item->icon_name);
 	free(item->menu_path);
@@ -703,15 +792,6 @@ sni_remove_item(SNIItem *item)
 	if (item->win) {
 		removesniiconsystray(item->win);
 		xcb_destroy_window(sni_xc, item->win);
-	}
-
-	item->generation++; /* invalidate any in-flight async ctx */
-
-	/* If a menu was open for this item, clear the global pointer and the
-	 * pending flag so the next right-click on any icon is accepted. */
-	if (sni_current_menu_item == item) {
-		sni_current_menu_item = NULL;
-		sni_menu_pending      = 0;
 	}
 
 	free(item);
@@ -758,34 +838,63 @@ sni_get_property_int(const char *service, const char *path,
 	    sni_watcher->conn, service, path, interface, property, value);
 }
 
+/* Forward declaration: defined below sni_properties_received(). */
+static void sni_fetch_item_properties(SNIItem *item);
+
+/* Terminal GetAll handling: clear the in-flight flag on every path (error
+ * replies included, otherwise the item wedges with fetching=1 forever) and
+ * honour an update that arrived while the fetch was in flight. */
+static void
+sni_properties_fetch_done(SNIItem *item)
+{
+	item->properties_fetching = 0;
+	if (item->properties_dirty) {
+		item->properties_dirty   = 0;
+		item->properties_fetched = 0;
+		sni_fetch_item_properties(item);
+	}
+}
+
 /* Callback for async GetAll properties */
 static void
 sni_properties_received(DBusMessage *reply, void *user_data)
 {
 	SNIGetAllCtx   *ctx = (SNIGetAllCtx *) user_data;
 	SNIItem        *item;
+	uint32_t        generation;
 	DBusMessageIter args, dict_iter, entry, variant;
 	const char     *key;
 
-	/* Always free the context regardless of outcome */
-	if (!ctx) {
+	if (!ctx)
 		return;
-	}
-	item = ctx->item;
-
-	/* Validate: if the item was removed while GetAll was in flight, its
-	 * generation will have been incremented and the pointer is now freed. */
-	if (!item || !reply || item->generation != ctx->generation) {
-		free(ctx);
-		return;
-	}
+	item       = ctx->item;
+	generation = ctx->generation;
 	free(ctx);
 	ctx = NULL; /* prevent accidental use */
 
+	if (!item || !sni_watcher)
+		return;
+
+	/* Walk the live list by pointer identity before dereferencing item:
+	 * it may have been freed while GetAll was in flight.  The generation
+	 * check then rejects contexts for a recycled allocation. */
+	{
+		SNIItem *p;
+		for (p = sni_watcher->items; p; p = p->next)
+			if (p == item)
+				break;
+		if (!p || p->generation != generation)
+			return;
+	}
+
 	/* Reply is a{sv} - dict of string->variant */
-	if (!dbus_message_iter_init(reply, &args) ||
+	if (!reply || !dbus_message_iter_init(reply, &args) ||
 	    dbus_message_iter_get_arg_type(&args) != DBUS_TYPE_ARRAY) {
 		awm_error("SNI: Invalid GetAll reply for %s", item->service);
+		/* Attempt complete (a later signal retries via sni_update_item);
+		 * clear fetching so the item is not wedged forever. */
+		item->properties_fetched = 1;
+		sni_properties_fetch_done(item);
 		return;
 	}
 
@@ -895,12 +1004,20 @@ sni_properties_received(DBusMessage *reply, void *user_data)
 							    DBUS_TYPE_ARRAY) {
 								dbus_message_iter_recurse(&inner, &data_iter);
 								int            n_elements = 0;
-								unsigned char *data;
+								unsigned char *data       = NULL;
 
 								dbus_message_iter_get_fixed_array(
 								    &data_iter, &data, &n_elements);
 
-								if (n_elements == width * height * 4) {
+								/* width/height are peer-controlled:
+								 * validate in 64-bit (signed 32-bit
+								 * w*h*4 can overflow before the
+								 * comparison). */
+								if (data && width > 0 && height > 0 &&
+								    dbus_message_iter_get_element_type(
+								        &data_iter) == DBUS_TYPE_BYTE &&
+								    (int64_t) n_elements ==
+								        (int64_t) width * height * 4) {
 									icons[i].pixels = malloc(n_elements);
 									if (icons[i].pixels)
 										memcpy(
@@ -912,6 +1029,9 @@ sni_properties_received(DBusMessage *reply, void *user_data)
 							dbus_message_iter_next(&array_iter);
 						}
 
+						if (item->icon_pixmap)
+							sni_free_icons(item->icon_pixmap,
+							    item->icon_pixmap_count);
 						item->icon_pixmap       = icons;
 						item->icon_pixmap_count = i;
 						awm_debug("SNI: Parsed %d IconPixmap icons for %s", i,
@@ -935,9 +1055,8 @@ sni_properties_received(DBusMessage *reply, void *user_data)
 	awm_debug("SNI: Properties fetched for %s (Icon: %s)", item->service,
 	    item->icon_name ? item->icon_name : "none");
 
-	/* Mark properties as fetched */
-	item->properties_fetched  = 1;
-	item->properties_fetching = 0;
+	/* Mark properties as fetched (fetching cleared at function end) */
+	item->properties_fetched = 1;
 
 	/* Render icon now that we have properties */
 	sni_render_item(item);
@@ -951,6 +1070,8 @@ sni_properties_received(DBusMessage *reply, void *user_data)
 		sni_handle_click(item->win, item->pending_button, item->pending_x,
 		    item->pending_y, item->pending_time);
 	}
+
+	sni_properties_fetch_done(item);
 }
 
 static void
@@ -988,20 +1109,22 @@ sni_fetch_item_properties(SNIItem *item)
 	 * (on every NewIcon/PropertiesChanged signal), so without the guard
 	 * the match rule table grows unboundedly. */
 	if (!item->matches_added) {
+		const char *sender_name =
+		    item->bus_name ? item->bus_name : item->service;
 		item->matches_added = 1;
 
-		/* Subscribe to property changes */
+		/* Subscribe to property changes (sender matched by unique name) */
 		snprintf(match, sizeof(match),
 		    "type='signal',sender='%s',interface='org.freedesktop.DBus."
 		    "Properties'",
-		    item->service);
+		    sender_name);
 		if (!dbus_helper_add_match(sni_watcher->conn, match))
 			awm_warn(
 			    "SNI: Failed to add Properties match for %s", item->service);
 
 		/* Also subscribe to item-specific signals */
 		snprintf(match, sizeof(match),
-		    "type='signal',sender='%s',interface='%s'", item->service,
+		    "type='signal',sender='%s',interface='%s'", sender_name,
 		    ITEM_INTERFACE);
 		if (!dbus_helper_add_match(sni_watcher->conn, match))
 			awm_warn(
@@ -1025,13 +1148,18 @@ sni_update_item(SNIItem *item)
 		item->icon_pixmap_count = 0;
 	}
 
+	/* A fetch is already in flight: don't queue a second GetAll (a chatty
+	 * item could pile up unbounded pending calls with stale replies).
+	 * Mark dirty instead; sni_properties_fetch_done() re-fetches when the
+	 * in-flight reply arrives. */
+	if (item->properties_fetching) {
+		item->properties_dirty = 1;
+		return;
+	}
+
 	/* Reset fetch guards so sni_fetch_item_properties() is allowed to send
-	 * a new GetAll request.  Without this, a second call to sni_update_item()
-	 * while a GetAll reply is still in flight (properties_fetching=1) would
-	 * silently drop the re-fetch; and once properties_fetched=1 was set the
-	 * guard in sni_handle_dbus() would never re-fetch at all. */
-	item->properties_fetched  = 0;
-	item->properties_fetching = 0;
+	 * a new GetAll request. */
+	item->properties_fetched = 0;
 
 	/* Re-fetch properties */
 	sni_fetch_item_properties(item);
@@ -1147,6 +1275,7 @@ sni_render_item(SNIItem *item)
 	if (cairo_surface_status(pixmap_surface) != CAIRO_STATUS_SUCCESS) {
 		awm_error(
 		    "SNI: Failed to create pixmap surface for %s", item->service);
+		cairo_surface_destroy(pixmap_surface);
 		xcb_free_pixmap(sni_cairo_xcb, pixmap);
 		return;
 	}
@@ -1923,6 +2052,7 @@ sni_show_menu(SNIItem *item, int x, int y, xcb_timestamp_t event_time)
 	    item->service, item->menu_path, DBUSMENU_INTERFACE, "GetLayout");
 	if (!msg) {
 		awm_debug("DBusMenu: Failed to create GetLayout message");
+		sni_menu_pending = 0;
 		return;
 	}
 
@@ -1955,9 +2085,11 @@ sni_show_menu(SNIItem *item, int x, int y, xcb_timestamp_t event_time)
 	ctx->event_time = event_time;
 
 	/* Send with async reply — the pending call is dispatched via the D-Bus fd
-	 * source already registered on the GLib main loop in awm.c:run(). */
+	 * source already registered on the GLib main loop in awm.c:run().
+	 * Finite timeout: a peer that never replies must not wedge
+	 * sni_menu_pending forever. */
 	if (!dbus_connection_send_with_reply(
-	        sni_watcher->conn, msg, &pending, -1)) {
+	        sni_watcher->conn, msg, &pending, 5000)) {
 		dbus_message_unref(msg);
 		free(ctx);
 		sni_menu_pending = 0;

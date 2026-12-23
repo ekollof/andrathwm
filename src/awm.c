@@ -163,7 +163,7 @@ cleanup(void)
 	while (g_awm.n_monitors)
 		cleanupmon(&g_awm.monitors[0]);
 
-	if (showsystray) {
+	if (showsystray && systray) {
 		Client *ic = systray->icons;
 		while (ic) {
 			Client *next = ic->next;
@@ -380,7 +380,6 @@ ui_send_shm(UiMsgType type, const void *base, size_t shm_size)
 	}
 	memcpy(mapped, base, shm_size);
 	munmap(mapped, shm_size);
-	mapped = MAP_FAILED;
 
 	/* Build SCM_RIGHTS message */
 	{
@@ -618,7 +617,7 @@ x_dispatch_cb(gpointer user_data)
 				FOR_EACH_MON(m)
 				{
 					for (Client *c = g_awm.clients_head; c; c = c->next)
-						if (c->isfullscreen)
+						if (c->isfullscreen && c->mon == m)
 							resizeclient(c, m->mx, m->my, m->mw, m->mh);
 					resizebarwin(m);
 				}
@@ -1157,8 +1156,11 @@ scan(void)
 		    xcb_get_window_attributes_reply(xc, wck, NULL);
 		if (!wr)
 			continue;
+		int override  = wr->override_redirect;
 		int map_state = wr->map_state;
 		free(wr);
+		if (override)
+			continue; /* mirror first pass: never manage OR windows */
 		xcb_window_t trans = XCB_WINDOW_NONE;
 		if (xcb_icccm_get_wm_transient_for_reply(xc,
 		        xcb_icccm_get_wm_transient_for(xc, wins[i]), &trans, NULL) &&

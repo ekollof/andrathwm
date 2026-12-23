@@ -1,4 +1,3 @@
-#include "movestack.c"
 /* See LICENSE file for copyright and license details. */
 
 /* appearance */
@@ -26,15 +25,19 @@ static const int topbar      = 1; /* 0 means bottom bar */
 
 /* icon and performance settings */
 static const unsigned int iconsize =
-    16;                             /* size of client window icons in bar */
-const unsigned int sniconsize = 22; /* size of StatusNotifier systray icons */
-const unsigned int iconcachesize = 128; /* icon cache hash table size */
-const unsigned int iconcachemaxentries =
-    128; /* max cached icons before LRU eviction */
+    16; /* size of client window icons in bar */
 static const unsigned int motionfps =
     60; /* motion event throttle FPS (higher = more responsive) */
-const unsigned int dbustimeout =
-    100; /* D-Bus method call timeout in milliseconds */
+/* The following are defined as true globals (non-static) so that dbus.c and
+ * icon.c can reference them via extern declarations in awm.h.
+ * They are defined ONCE in awm.c (which sets AWM_CONFIG_IMPL before including
+ * config.h); all other translation units get extern declarations via awm.h. */
+#ifdef AWM_CONFIG_IMPL
+const unsigned int sniconsize          = 22;  /* StatusNotifier icon size */
+const unsigned int iconcachesize       = 128; /* icon cache hash table size */
+const unsigned int iconcachemaxentries = 128; /* max cached icons (LRU) */
+const unsigned int dbustimeout         = 100; /* D-Bus timeout (ms) */
+#endif
 
 /* notification daemon settings (awm-ui / notif.c) */
 #define NOTIF_ANCHOR TopRight /* TopRight BottomRight TopLeft BottomLeft */

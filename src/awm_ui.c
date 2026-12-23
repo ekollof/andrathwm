@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <glib.h>
@@ -152,6 +153,12 @@ dispatch_theme(const uint8_t *payload, uint32_t len)
 		return;
 	}
 	memcpy(&t, payload, sizeof(t));
+	/* Peer-supplied strings/numbers: enforce the documented invariants
+	 * before forwarding (font must be NUL-terminated; DPI must be a sane
+	 * finite value — NaN fails both comparisons and is replaced). */
+	t.font[sizeof(t.font) - 1] = '\0';
+	if (!(t.dpi >= 1.0 && t.dpi <= 1000.0))
+		t.dpi = 96.0;
 	notif_update_theme(&t);
 	preview_update_theme(&t);
 	launcher_update_theme(launcher, &t);
@@ -189,7 +196,19 @@ handle_message(UiMsgType type, const uint8_t *payload, uint32_t len)
 static void
 handle_shm_message(UiMsgType type, int shm_fd, size_t shm_size)
 {
-	void *base;
+	void          *base;
+	struct stat    st;
+	const size_t   max_shm = 16u * 1024u * 1024u;
+
+	/* payload_len is peer-supplied: never mmap beyond the actual backing
+	 * file (reading past a short memfd would SIGBUS). */
+	if (shm_size == 0 || shm_size > max_shm || fstat(shm_fd, &st) != 0 ||
+	    st.st_size < 0 || (size_t) st.st_size < shm_size) {
+		awm_error("awm-ui: SHM size %zu does not match backing file",
+		    shm_size);
+		close(shm_fd);
+		return;
+	}
 
 	base = mmap(NULL, shm_size, PROT_READ, MAP_SHARED, shm_fd, 0);
 	close(shm_fd);
@@ -207,7 +226,10 @@ handle_shm_message(UiMsgType type, int shm_fd, size_t shm_size)
 		memcpy(&hdr, base, sizeof(hdr));
 		{
 			unsigned int count = hdr.count;
-			size_t       exp   = sizeof(hdr) + count * sizeof(UiPreviewEntry);
+			size_t       exp;
+			if (count > 4096)
+				break;
+			exp = sizeof(hdr) + count * sizeof(UiPreviewEntry);
 			const UiPreviewEntry *entries;
 			if (shm_size < exp)
 				break;
@@ -285,15 +307,9 @@ socket_dispatch(GSource *src, GSourceFunc cb, gpointer data)
 		return G_SOURCE_REMOVE;
 	}
 
-	if ((size_t) n < sizeof(UiMsgHeader)) {
-		awm_warn("awm-ui: short read (%zd bytes)", n);
-		return G_SOURCE_CONTINUE;
-	}
-
-	UiMsgHeader hdr;
-	memcpy(&hdr, buf, sizeof(hdr));
-
-	/* Check for SCM_RIGHTS fd (bulk SHM path) */
+	/* Extract any SCM_RIGHTS fd first: it must be closed (or consumed) even
+	 * on the short-message error path below, otherwise each such message
+	 * leaks one fd. */
 	int shm_fd = -1;
 	{
 		struct cmsghdr *cm = CMSG_FIRSTHDR(&mhdr);
@@ -303,6 +319,16 @@ socket_dispatch(GSource *src, GSourceFunc cb, gpointer data)
 			memcpy(&shm_fd, CMSG_DATA(cm), sizeof(int));
 		}
 	}
+
+	if ((size_t) n < sizeof(UiMsgHeader)) {
+		awm_warn("awm-ui: short read (%zd bytes)", n);
+		if (shm_fd >= 0)
+			close(shm_fd);
+		return G_SOURCE_CONTINUE;
+	}
+
+	UiMsgHeader hdr;
+	memcpy(&hdr, buf, sizeof(hdr));
 
 	if (shm_fd >= 0) {
 		/* Bulk SHM message: payload_len is the SHM byte size */

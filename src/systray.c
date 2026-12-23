@@ -151,7 +151,9 @@ updatesystray(void)
 		 * (e.g. nm-applet, pasystray) share the same visual depth and
 		 * colormap context.  Walk the XCB screen's allowed depths to
 		 * find a 32-bit TrueColor visual; fall back to the default
-		 * screen visual if none is available. */
+		 * screen visual (at the root depth) if none is available. */
+		uint8_t win_depth    = 32;
+		int     own_colormap = 0;
 		{
 			const xcb_setup_t    *setup = xcb_get_setup(xc);
 			xcb_screen_iterator_t si    = xcb_setup_roots_iterator(setup);
@@ -178,11 +180,13 @@ updatesystray(void)
 			if (found_vis) {
 				systray->visual_id = found_vis;
 				systray->colormap  = xcb_generate_id(xc);
+				own_colormap       = 1;
 				xcb_create_colormap(xc, XCB_COLORMAP_ALLOC_NONE,
 				    systray->colormap, root, found_vis);
 			} else {
 				systray->visual_id = scr->root_visual;
 				systray->colormap  = scr->default_colormap;
+				win_depth        = scr->root_depth;
 			}
 		}
 
@@ -205,7 +209,7 @@ updatesystray(void)
 			 * EVENT_MASK, COLORMAP */
 			uint32_t cw_vals[5] = { bgpix, border, one, evmask, cmap };
 			systray->win        = xcb_generate_id(xc);
-			xcb_create_window(xc, 32, systray->win, root, (int16_t) x,
+			xcb_create_window(xc, win_depth, systray->win, root, (int16_t) x,
 			    (int16_t) m->by, (uint16_t) w, (uint16_t) bh, 0,
 			    XCB_WINDOW_CLASS_INPUT_OUTPUT, systray->visual_id,
 			    XCB_CW_BACK_PIXEL | XCB_CW_BORDER_PIXEL |
@@ -254,6 +258,12 @@ updatesystray(void)
 				xflush();
 			} else {
 				awm_error("Unable to obtain system tray window");
+				/* Window was already mapped and our colormap (if we
+				 * created one) allocated: release both, otherwise
+				 * each retry orphans another pair on the server. */
+				xcb_destroy_window(xc, systray->win);
+				if (own_colormap)
+					xcb_free_colormap(xc, systray->colormap);
 				free(systray);
 				systray = NULL;
 				return;

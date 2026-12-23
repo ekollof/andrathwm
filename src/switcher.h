@@ -66,4 +66,12 @@ void switcher_cleanup(void);
  */
 int switcher_active(void);
 
+/*
+ * switcher_client_removed() — invalidate any switcher entry caching this
+ * client.  Called from unmanage() before the Client is freed so that the
+ * refresh timer, card draw callbacks, and confirm never dereference a
+ * dangling Client* for a window that died while the switcher was open.
+ */
+void switcher_client_removed(Client *c);
+
 #endif /* SWITCHER_H */

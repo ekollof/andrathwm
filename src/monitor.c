@@ -708,6 +708,10 @@ updategeom(void)
 
 			crtcs  = xcb_randr_get_screen_resources_current_crtcs(sr);
 			nn     = 0;
+			if (sr->num_crtcs == 0) {
+				free(sr);
+				goto xinerama_fallback;
+			}
 			unique = ecalloc(sr->num_crtcs, sizeof(ScreenGeom));
 			/* Get active CRTC geometries */
 			for (i = 0; i < (int) sr->num_crtcs; i++) {
@@ -740,6 +744,14 @@ updategeom(void)
 				free(ci);
 			}
 			free(sr);
+
+			/* No active CRTCs (last output unplugged, mode-less
+			 * headless server): fall back instead of removing every
+			 * monitor — zero monitors crashes later dereferences. */
+			if (nn == 0) {
+				free(unique);
+				goto xinerama_fallback;
+			}
 
 			n = (int) g_awm.n_monitors;
 
@@ -796,12 +808,15 @@ xinerama_fallback:
 		xcb_xinerama_query_screens_reply_t *qi =
 		    xcb_xinerama_query_screens_reply(
 		        xc, xcb_xinerama_query_screens(xc), NULL);
+		/* Check qi before the screen_info helpers, which dereference it */
+		if (!qi)
+			goto default_monitor;
 		xcb_xinerama_screen_info_t *info =
 		    xcb_xinerama_query_screens_screen_info(qi);
 		nn = xcb_xinerama_query_screens_screen_info_length(qi);
 		xcb_xinerama_screen_info_t *unique = NULL;
 
-		if (!qi || !info) {
+		if (!info || nn == 0) {
 			free(qi);
 			goto default_monitor;
 		}

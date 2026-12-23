@@ -701,7 +701,10 @@ egl_notify_resize(void)
 		awm_warn("compositor/egl: eglCreateWindowSurface failed on "
 		         "resize (0x%x) — compositor disabled",
 		    (unsigned int) eglGetError());
-		comp.active = 0;
+		/* Full teardown (unredirect + release overlay), not just
+		 * active=0: cleanup would early-return on active=0 and leave
+		 * the stale last frame composited on screen. */
+		compositor_cleanup();
 		return;
 	}
 	if (!eglMakeCurrent(egl.egl_dpy, egl.egl_win, egl.egl_win, egl.egl_ctx)) {
@@ -710,7 +713,7 @@ egl_notify_resize(void)
 		    (unsigned int) eglGetError());
 		eglDestroySurface(egl.egl_dpy, egl.egl_win);
 		egl.egl_win = EGL_NO_SURFACE;
-		comp.active = 0;
+		compositor_cleanup();
 		return;
 	}
 	glViewport(0, 0, sw, sh);
@@ -904,7 +907,6 @@ egl_repaint(void)
 	{
 		/* Re-check paused immediately before the swap: if a fullscreen bypass
 		 * raced in between the repaint start and here, the overlay window may
-<<<<<<< HEAD
 		 * already be lowered.  Only swap if we are not paused — leaving dirty
 		 * state intact ensures the repaint loop restarts correctly once
 		 * compositing resumes.

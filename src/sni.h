@@ -35,8 +35,9 @@ typedef struct SNIMenuItem {
 
 /* StatusNotifier item structure */
 typedef struct SNIItem {
-	char *service; /* D-Bus service name */
-	char *path;    /* D-Bus object path */
+	char *service;  /* D-Bus service name (as registered) */
+	char *bus_name; /* sender's unique bus name (signal lookup) */
+	char *path;     /* D-Bus object path */
 	int   status;  /* Passive, Active, NeedsAttention */
 
 	/* Icon data */
@@ -55,6 +56,7 @@ typedef struct SNIItem {
 	int          mapped;             /* Window mapped state */
 	int          properties_fetched; /* Set when GetAll reply arrives */
 	int properties_fetching; /* In-flight guard: prevents re-sending GetAll */
+	int           properties_dirty; /* Update arrived while a fetch was in flight */
 	int matches_added; /* D-Bus match rules added (add only once per item) */
 	uint32_t
 	    generation; /* Incremented when item is freed (use-after-free guard) */
@@ -93,7 +95,8 @@ int  sni_get_fd(void);
 
 /* Item management */
 SNIItem *sni_find_item(const char *service);
-void     sni_add_item(const char *service, const char *path);
+int      sni_add_item(
+         const char *service, const char *path, const char *bus_name);
 void     sni_remove_item(SNIItem *item);
 void     sni_update_item(SNIItem *item);
 

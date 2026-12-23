@@ -332,7 +332,12 @@ icon_pixbuf_to_surface(GdkPixbuf *orig_pixbuf, int size)
 
 	/* Create Cairo surface from pixbuf */
 	surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-	cr      = cairo_create(surface);
+	if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+		cairo_surface_destroy(surface);
+		g_object_unref(pixbuf);
+		return NULL;
+	}
+	cr = cairo_create(surface);
 
 	/* Draw pixbuf to surface - manual pixel copy since
 	 * gdk_cairo_set_source_pixbuf may not be available */

@@ -727,7 +727,6 @@ drw_draw_statusd(
 			}
 			g_object_unref(layout);
 
-			cx += tw + lrpad / 2;
 			consumed += tw + lrpad / 2;
 		}
 	}

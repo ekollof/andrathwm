@@ -130,6 +130,8 @@ pv_ensure_xcb(void)
 	if (!pv_xc || xcb_connection_has_error(pv_xc)) {
 		awm_error("preview: xcb_connect failed for display %s",
 		    dname ? dname : "(null)");
+		if (pv_xc)
+			xcb_disconnect(pv_xc);
 		pv_xc = NULL;
 		return;
 	}
@@ -244,7 +246,6 @@ pv_build_thumb(PreviewCard *c)
 			awm_warn("preview: create src picture failed (err %d, depth %d)",
 			    (int) err->error_code, c->depth);
 			free(err);
-			src_pict = 0;
 			return;
 		}
 	}
@@ -515,19 +516,29 @@ pv_send_done(void)
 	if (pv_ui_fd < 0)
 		return;
 
-	memset(&dp, 0, sizeof(dp));
-	dp.count = 0;
-	for (i = 0; i < pv_ncard; i++) {
-		if (pv_cards[i].pixmap_xid && dp.count < 32) {
-			dp.xids[dp.count++]    = pv_cards[i].pixmap_xid;
-			pv_cards[i].pixmap_xid = 0;
+	/* UiPreviewDonePayload holds at most 32 XIDs; send successive batches
+	 * so snapshot pixmaps beyond the first 32 are returned (and freed by
+	 * awm) instead of leaking on the X server.  awm frees the XIDs of
+	 * each DONE message independently. */
+	i = 0;
+	for (;;) {
+		memset(&dp, 0, sizeof(dp));
+		dp.count = 0;
+		for (; i < pv_ncard && dp.count < 32; i++) {
+			if (pv_cards[i].pixmap_xid) {
+				dp.xids[dp.count++]    = pv_cards[i].pixmap_xid;
+				pv_cards[i].pixmap_xid = 0;
+			}
 		}
-	}
 
-	hdr->type        = (uint32_t) UI_MSG_PREVIEW_DONE;
-	hdr->payload_len = sizeof(dp);
-	memcpy(buf + sizeof(UiMsgHeader), &dp, sizeof(dp));
-	send(pv_ui_fd, buf, sizeof(buf), MSG_NOSIGNAL);
+		hdr->type        = (uint32_t) UI_MSG_PREVIEW_DONE;
+		hdr->payload_len = sizeof(dp);
+		memcpy(buf + sizeof(UiMsgHeader), &dp, sizeof(dp));
+		send(pv_ui_fd, buf, sizeof(buf), MSG_NOSIGNAL);
+
+		if (i >= pv_ncard)
+			break;
+	}
 }
 
 /* -------------------------------------------------------------------------
