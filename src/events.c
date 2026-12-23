@@ -723,8 +723,8 @@ propertynotify(AwmEvent *e)
 			break;
 		case AWM_ATOM_WM_TRANSIENT_FOR:
 			if (!c->isfloating &&
-			    (trans = g_wm_backend->get_wm_transient_for(
-			         &g_plat, c->win)) != WIN_NONE &&
+			    g_wm_backend->get_wm_transient_for(
+			        &g_plat, c->win, &trans) &&
 			    (c->isfloating = (wintoclient(trans)) != NULL))
 				arrange(c->mon);
 			break;

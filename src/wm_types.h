@@ -257,13 +257,26 @@ typedef struct {
  * (ICCCM WM_HINTS subset used by core WM logic)
  * ---------------------------------------------------------------------- */
 typedef struct {
-	int      input; /* 1 = client requests keyboard input */
-	unsigned flags;
+	int32_t  flags; /* raw WM_HINTS flags word (round-tripped verbatim) */
+	uint32_t input; /* 1 = client requests keyboard input */
+	int32_t  initial_state;
+	WinId    icon_pixmap;
+	WinId    icon_window;
+	int32_t  icon_x, icon_y;
+	WinId    icon_mask;
+	WinId    window_group;
 } AwmWmHints;
 
-/* Flag bits for AwmWmHints.flags */
+/* Flag bits for AwmWmHints.flags (values mirror XCB_ICCCM_WM_HINT_* so the
+ * flags word round-trips losslessly through get/set) */
 #define AWM_WM_HINT_INPUT (1u << 0)
-#define AWM_WM_HINT_URGENCY (1u << 1)
+#define AWM_WM_HINT_STATE (1u << 1)
+#define AWM_WM_HINT_ICON_PIXMAP (1u << 2)
+#define AWM_WM_HINT_ICON_WINDOW (1u << 3)
+#define AWM_WM_HINT_ICON_POSITION (1u << 4)
+#define AWM_WM_HINT_ICON_MASK (1u << 5)
+#define AWM_WM_HINT_WINDOW_GROUP (1u << 6)
+#define AWM_WM_HINT_URGENCY (1u << 8)
 
 /* -------------------------------------------------------------------------
  * AwmEvent — platform-agnostic event delivered to handler[]

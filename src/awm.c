@@ -1092,8 +1092,11 @@ scan(void)
 		if (!g_wm_backend->get_window_attributes(
 		        &g_plat, wins[i], &override, &map_state))
 			continue;
-		WinId trans = g_wm_backend->get_wm_transient_for(&g_plat, wins[i]);
-		if (override || trans != WIN_NONE)
+		WinId trans = WIN_NONE;
+		/* Classify on presence (master used reply success): a present
+		 * WM_TRANSIENT_FOR=None still defers to the transient pass. */
+		if (override ||
+		    g_wm_backend->get_wm_transient_for(&g_plat, wins[i], &trans))
 			continue;
 		if (map_state == AWM_MAP_STATE_VIEWABLE ||
 		    getstate(wins[i]) == AWM_WM_STATE_ICONIC) {
@@ -1126,8 +1129,8 @@ scan(void)
 			continue;
 		if (override)
 			continue; /* mirror first pass: never manage OR windows */
-		WinId trans = g_wm_backend->get_wm_transient_for(&g_plat, wins[i]);
-		if (trans != WIN_NONE &&
+		WinId trans = WIN_NONE;
+		if (g_wm_backend->get_wm_transient_for(&g_plat, wins[i], &trans) &&
 		    (map_state == AWM_MAP_STATE_VIEWABLE ||
 		        getstate(wins[i]) == AWM_WM_STATE_ICONIC)) {
 			/* Skip XEMBED clients here too */

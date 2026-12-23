@@ -661,8 +661,8 @@ killclient(const Arg *arg)
 void
 manage(xcb_window_t w, int x, int y, int ww, int wh, int bw)
 {
-	Client      *c, *t = NULL;
-	xcb_window_t trans = XCB_WINDOW_NONE;
+	Client *c, *t = NULL;
+	WinId   trans = WIN_NONE;
 
 	c      = ecalloc(1, sizeof(Client));
 	c->win = w;
@@ -676,8 +676,7 @@ manage(xcb_window_t w, int x, int y, int ww, int wh, int bw)
 
 	updatetitle(c);
 	c->icon = getwmicon(w, (int) g_plat.ui_iconsize);
-	if ((trans = g_wm_backend->get_wm_transient_for(&g_plat, w)) !=
-	        XCB_WINDOW_NONE &&
+	if (g_wm_backend->get_wm_transient_for(&g_plat, w, &trans) &&
 	    (t = wintoclient(trans))) {
 		c->mon  = t->mon;
 		c->tags = t->tags;
@@ -1057,7 +1056,7 @@ resizemouse(const Arg *arg)
 	g_wm_backend->flush(&g_plat);
 	while ((xe = g_wm_backend->poll_event(&g_plat))) {
 		if (xe->type != AWM_EV_ENTER && xe->type != AWM_EV_NONE &&
-		    handler[xe->type])
+		    (unsigned) xe->type < LENGTH(handler) && handler[xe->type])
 			handler[xe->type](xe);
 		free(xe);
 	}

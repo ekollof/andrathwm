@@ -322,12 +322,14 @@ stub_set_wm_hints(PlatformCtx *p, WinId w, const AwmWmHints *hints)
 	(void) hints;
 }
 
-static WinId
-stub_get_wm_transient_for(PlatformCtx *p, WinId w)
+static int
+stub_get_wm_transient_for(PlatformCtx *p, WinId w, WinId *out)
 {
 	(void) p;
 	(void) w;
-	return WIN_NONE;
+	if (out)
+		*out = WIN_NONE;
+	return 0;
 }
 
 static void

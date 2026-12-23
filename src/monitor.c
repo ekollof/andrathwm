@@ -59,6 +59,7 @@ arrange(Monitor *m)
 			g_wm_backend->flush(&g_plat);
 			while ((xe = g_wm_backend->poll_event(&g_plat))) {
 				if (xe->type != AWM_EV_ENTER && xe->type != AWM_EV_NONE &&
+				    (unsigned) xe->type < LENGTH(handler) &&
 				    handler[xe->type])
 					handler[xe->type](xe);
 				free(xe);
@@ -468,6 +469,7 @@ restack(Monitor *m)
 		g_wm_backend->flush(&g_plat);
 		while ((xe = g_wm_backend->poll_event(&g_plat))) {
 			if (xe->type != AWM_EV_ENTER && xe->type != AWM_EV_NONE &&
+			    (unsigned) xe->type < LENGTH(handler) &&
 			    handler[xe->type])
 				handler[xe->type](xe);
 			free(xe);

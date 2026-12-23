@@ -178,8 +178,9 @@ typedef struct {
 	/* Returns 1 on success, populates *out. */
 	int (*get_wm_hints)(PlatformCtx *p, WinId w, AwmWmHints *out);
 	void (*set_wm_hints)(PlatformCtx *p, WinId w, const AwmWmHints *hints);
-	/* Returns WIN_NONE if no transient-for is set. */
-	WinId (*get_wm_transient_for)(PlatformCtx *p, WinId w);
+	/* Returns 1 if WM_TRANSIENT_FOR is present (value may be WIN_NONE),
+	 * populates *out with the transient-for window id. */
+	int (*get_wm_transient_for)(PlatformCtx *p, WinId w, WinId *out);
 
 	/* --- compound / higher-level operations ---------------------------- */
 	/* Grab/ungrab buttons for a client window.

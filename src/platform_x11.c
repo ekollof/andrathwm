@@ -537,12 +537,18 @@ x11_get_wm_hints(PlatformCtx *p, WinId w, AwmWmHints *out)
 	if (!ok)
 		return 0;
 
-	out->flags = 0;
-	out->input = wmh.input;
-	if (wmh.flags & XCB_ICCCM_WM_HINT_INPUT)
-		out->flags |= AWM_WM_HINT_INPUT;
-	if (wmh.flags & XCB_ICCCM_WM_HINT_X_URGENCY)
-		out->flags |= AWM_WM_HINT_URGENCY;
+	/* Copy every field: callers toggle only the urgency bit, so the rest
+	 * (initial_state, icon hints, window_group, other flag bits) must
+	 * round-trip losslessly instead of being zeroed on set. */
+	out->flags         = (int32_t) wmh.flags;
+	out->input         = wmh.input;
+	out->initial_state = wmh.initial_state;
+	out->icon_pixmap   = (WinId) wmh.icon_pixmap;
+	out->icon_window   = (WinId) wmh.icon_window;
+	out->icon_x        = wmh.icon_x;
+	out->icon_y        = wmh.icon_y;
+	out->icon_mask     = (WinId) wmh.icon_mask;
+	out->window_group  = (WinId) wmh.window_group;
 	return 1;
 }
 
@@ -551,36 +557,49 @@ x11_set_wm_hints(PlatformCtx *p, WinId w, const AwmWmHints *hints)
 {
 	xcb_icccm_wm_hints_t wmh;
 
-	memset(&wmh, 0, sizeof wmh);
-	wmh.flags = 0;
-	wmh.input = (uint32_t) hints->input;
-	if (hints->flags & AWM_WM_HINT_INPUT)
-		wmh.flags |= XCB_ICCCM_WM_HINT_INPUT;
-	if (hints->flags & AWM_WM_HINT_URGENCY)
-		wmh.flags |= XCB_ICCCM_WM_HINT_X_URGENCY;
+	wmh.flags         = hints->flags;
+	wmh.input         = hints->input;
+	wmh.initial_state = hints->initial_state;
+	wmh.icon_pixmap   = (xcb_pixmap_t) hints->icon_pixmap;
+	wmh.icon_window   = (xcb_window_t) hints->icon_window;
+	wmh.icon_x        = hints->icon_x;
+	wmh.icon_y        = hints->icon_y;
+	wmh.icon_mask     = (xcb_pixmap_t) hints->icon_mask;
+	wmh.window_group  = (xcb_window_t) hints->window_group;
 	xcb_icccm_set_wm_hints(p->xc, (xcb_window_t) w, &wmh);
 }
 
-static WinId
-x11_get_wm_transient_for(PlatformCtx *p, WinId w)
+static int
+x11_get_wm_transient_for(PlatformCtx *p, WinId w, WinId *out)
 {
 	xcb_window_t trans = XCB_WINDOW_NONE;
-
-	xcb_icccm_get_wm_transient_for_reply(p->xc,
+	int          ok    = xcb_icccm_get_wm_transient_for_reply(p->xc,
 	    xcb_icccm_get_wm_transient_for(p->xc, (xcb_window_t) w), &trans, NULL);
-	return (WinId) trans;
+
+	if (out)
+		*out = (WinId) trans;
+	return ok; /* 1 = property present (value may be None), 0 = absent */
 }
 
 /* -------------------------------------------------------------------------
  * compound / higher-level operations
  * ---------------------------------------------------------------------- */
 
+static void x11_update_numlock_mask(PlatformCtx *p);
+
 static void
 x11_grab_buttons(PlatformCtx *p, WinId w, int focused)
 {
 	unsigned int i, j;
-	unsigned int modifiers[] = { 0, XCB_MOD_MASK_LOCK, p->numlockmask,
-		p->numlockmask | XCB_MOD_MASK_LOCK };
+	unsigned int modifiers[4];
+
+	/* Refresh first (master grabbuttons() did): a runtime modifier remap
+	 * must not leave client-window grabs with a stale numlock mask. */
+	x11_update_numlock_mask(p);
+	modifiers[0] = 0;
+	modifiers[1] = XCB_MOD_MASK_LOCK;
+	modifiers[2] = p->numlockmask;
+	modifiers[3] = p->numlockmask | XCB_MOD_MASK_LOCK;
 
 	xcb_ungrab_button(
 	    p->xc, XCB_BUTTON_INDEX_ANY, (xcb_window_t) w, XCB_MOD_MASK_ANY);

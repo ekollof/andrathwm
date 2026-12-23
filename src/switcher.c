@@ -162,8 +162,16 @@ refresh_thumbnail(SwitcherEntry *e)
 {
 	cairo_surface_t *surf;
 
-	if (!e->has_thumb || !e->c)
+	if (!e->c)
 		return;
+	if (!e->has_thumb) {
+		/* Initial capture failed (e.g. EGL texture not yet bound);
+		 * retry the build on each refresh tick instead of leaving
+		 * the card thumbnailless for the whole switcher session
+		 * (master's inline XRender build could succeed here). */
+		build_thumbnail(e);
+		return;
+	}
 
 	/* Capture a fresh frame from the live GL texture */
 	surf = comp_capture_thumb(e->c, SW_MAX_THUMB_W, SW_MAX_THUMB_H);
