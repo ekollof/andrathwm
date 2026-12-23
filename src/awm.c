@@ -579,10 +579,37 @@ x_dispatch_cb(gpointer user_data)
 
 	while ((ev = g_wm_backend->poll_event(&g_plat))) {
 		if (ev->type != AWM_EV_NONE) {
+#ifdef XRANDR
+			/* RandR screen change: prime sw/sh from the event payload
+			 * before updategeom(), mirroring master's dispatch block
+			 * (the compositor already consumed the raw event inside
+			 * poll_event). */
+			if (ev->type == AWM_EV_SCREEN_CHANGE) {
+				Monitor *m;
+				g_plat.sw = ev->screen_change.w;
+				g_plat.sh = ev->screen_change.h;
+				updategeom();
+				g_render_backend->resize(
+				    drw, g_plat.sw, g_plat.bh);
+				updatebars();
+				FOR_EACH_MON(m)
+				{
+					for (Client *c = g_awm.clients_head; c;
+					    c = c->next)
+						if (c->isfullscreen && c->mon == m)
+							resizeclient(c, m->mx, m->my,
+							    m->mw, m->mh);
+					resizebarwin(m);
+				}
+				focus(NULL);
+				arrange(NULL);
+				FOR_EACH_MON(m)
+				wmprop_update_workarea(m);
 #ifdef COMPOSITOR
-			/* compositor still consumes the raw XCB event internally;
-			 * skip for now — compositor_handle_event is X11-only and
-			 * lives inside the backend. */
+				compositor_notify_screen_resize();
+#endif
+				ui_send_monitor_geom();
+			} else
 #endif
 			if ((unsigned) ev->type < 19 && handler[ev->type])
 				handler[ev->type](ev);

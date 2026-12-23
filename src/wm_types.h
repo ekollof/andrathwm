@@ -292,6 +292,7 @@ typedef enum {
 	AWM_EV_CLIENT_MESSAGE,
 	AWM_EV_RESIZE_REQUEST,
 	AWM_EV_MAPPING_NOTIFY,
+	AWM_EV_SCREEN_CHANGE, /* RandR: new virtual screen size */
 } AwmEventType;
 
 typedef struct {
@@ -381,6 +382,11 @@ typedef struct {
 			uint8_t first_keycode;
 			uint8_t count;
 		} mapping;
+
+		/* AWM_EV_SCREEN_CHANGE */
+		struct {
+			int w, h;
+		} screen_change;
 	};
 } AwmEvent;
 

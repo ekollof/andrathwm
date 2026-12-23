@@ -947,11 +947,25 @@ geom_done:
  * Returns 1 if the event type is known, 0 if it should be ignored.
  * Callers must free xe after use; the returned ev is populated in-place. */
 static int
-awm_event_from_xcb(xcb_generic_event_t *xe, AwmEvent *ev)
+awm_event_from_xcb(PlatformCtx *p, xcb_generic_event_t *xe, AwmEvent *ev)
 {
 	uint8_t type = xe->response_type & ~0x80;
 
 	memset(ev, 0, sizeof *ev);
+
+#ifdef XRANDR
+	/* RandR event codes are relative to the per-connection base, so this
+	 * check needs PlatformCtx and cannot be a switch case. */
+	if (p->randrbase &&
+	    type == (uint8_t) (p->randrbase + XCB_RANDR_SCREEN_CHANGE_NOTIFY)) {
+		xcb_randr_screen_change_notify_event_t *rrev =
+		    (xcb_randr_screen_change_notify_event_t *) xe;
+		ev->type               = AWM_EV_SCREEN_CHANGE;
+		ev->screen_change.w    = (int) rrev->width;
+		ev->screen_change.h    = (int) rrev->height;
+		return 1;
+	}
+#endif
 
 	switch (type) {
 	case XCB_BUTTON_PRESS:
@@ -1123,6 +1137,10 @@ x11_poll_event(PlatformCtx *p)
 
 	if (!xe)
 		return NULL;
+	/* Async X errors arrive as response_type==0 packets; master logged/
+	 * whitelisted them in dispatch via xcb_error_handler(). */
+	if (xe->response_type == 0)
+		xcb_error_handler((xcb_generic_error_t *) xe);
 #ifdef COMPOSITOR
 	/* Master parity: awm.c dispatch fed every raw event to the compositor
 	 * before the handler table.  GE_GENERIC events (XDamage/Present) have
@@ -1137,7 +1155,7 @@ x11_poll_event(PlatformCtx *p)
 		free(xe);
 		return NULL;
 	}
-	if (!awm_event_from_xcb(xe, ev)) {
+	if (!awm_event_from_xcb(p, xe, ev)) {
 		/* Unknown type: store as NONE but keep the raw type in window
 		 * field so awm.c can still index handler[] via the xcb type. */
 		ev->type   = AWM_EV_NONE;
@@ -1159,6 +1177,8 @@ x11_next_event(PlatformCtx *p)
 
 	if (!xe)
 		return NULL;
+	if (xe->response_type == 0)
+		xcb_error_handler((xcb_generic_error_t *) xe);
 #ifdef COMPOSITOR
 	/* See x11_poll_event(): compositor consumes raw events (incl.
 	 * GE_GENERIC PresentCompleteNotify) before translation. */
@@ -1170,7 +1190,7 @@ x11_next_event(PlatformCtx *p)
 		free(xe);
 		return NULL;
 	}
-	if (!awm_event_from_xcb(xe, ev)) {
+	if (!awm_event_from_xcb(p, xe, ev)) {
 		ev->type   = AWM_EV_NONE;
 		ev->window = WIN_NONE;
 	}
