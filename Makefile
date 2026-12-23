@@ -14,10 +14,14 @@ RENDER_SRC    = render_cairo_xcb.c
 PLATFORM_SRC  = platform_x11.c platform_x11_source.c
 PLATFORM_SPECIFIC = ewmh.c systray.c wm_properties_x11.c \
 	compositor.c compositor_egl.c compositor_xrender.c
+XIDLE_BIN     = xidle
 else
 RENDER_SRC    = render_stub.c
 PLATFORM_SRC  = platform_wayland_stub.c platform_source_stub.c
-PLATFORM_SPECIFIC =
+# Compositor retargets to the none backend: same public API, all no-ops,
+# so core call sites stay live (and identical) on every backend.
+PLATFORM_SPECIFIC = compositor_none.c
+XIDLE_BIN     =
 endif
 
 SRC = $(RENDER_SRC) $(PLATFORM_SRC) awm.c util.c menu.c dbus.c icon.c sni.c log.c \
@@ -32,7 +36,7 @@ UI_SRC  = awm_ui.c launcher.c icon.c log.c util.c notif.c preview.c
 UI_SRCS = $(addprefix $(SRCDIR)/,$(UI_SRC))
 UI_OBJ  = $(addprefix $(BUILDDIR)/ui_,$(UI_SRC:.c=.o))
 
-all: $(BUILDDIR) compile_flags.txt awm awm-ui xidle
+all: $(BUILDDIR) compile_flags.txt awm awm-ui $(XIDLE_BIN)
 
 $(BUILDDIR):
 	mkdir -p $(BUILDDIR)
@@ -90,8 +94,10 @@ install: all
 	chmod 755 ${DESTDIR}${PREFIX}/bin/awm
 	cp -f awm-ui ${DESTDIR}${PREFIX}/bin
 	chmod 755 ${DESTDIR}${PREFIX}/bin/awm-ui
+ifeq ($(BACKEND),X11)
 	cp -f xidle ${DESTDIR}${PREFIX}/bin
 	chmod 755 ${DESTDIR}${PREFIX}/bin/xidle
+endif
 	mkdir -p ${DESTDIR}${MANPREFIX}/man1
 	sed "s/VERSION/${VERSION}/g" < awm.1 > ${DESTDIR}${MANPREFIX}/man1/awm.1
 	chmod 644 ${DESTDIR}${MANPREFIX}/man1/awm.1

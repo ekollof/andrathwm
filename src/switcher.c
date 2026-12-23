@@ -57,8 +57,7 @@
 #include "wmstate.h"
 #include "client.h"
 #include "log.h"
-#include "compositor_backend.h"
-#include "compositor.h"
+#include "compositor.h" /* public API only; backend.h stays internal */
 #include "switcher.h"
 
 /* -------------------------------------------------------------------------
@@ -82,8 +81,7 @@
  * ---------------------------------------------------------------------- */
 
 typedef struct {
-	Client  *c;
-	CompWin *cw; /* compositor window (may be NULL)   */
+	Client *c;
 	/* Scaled thumbnail resources (NULL/0 if compositor unavailable) */
 	cairo_surface_t
 	    *thumb_surf; /* cairo image surface from comp_capture_thumb */
@@ -135,7 +133,7 @@ build_thumbnail(SwitcherEntry *e)
 	e->has_thumb  = 0;
 	e->thumb_surf = NULL;
 
-	if (!comp.active || !e->c)
+	if (!compositor_is_active() || !e->c)
 		return;
 
 	surf = comp_capture_thumb(e->c, SW_MAX_THUMB_W, SW_MAX_THUMB_H);
@@ -817,7 +815,6 @@ switcher_client_removed(Client *c)
 	for (int i = 0; i < sw_nentries; i++) {
 		if (sw_entries[i].c == c) {
 			sw_entries[i].c  = NULL;
-			sw_entries[i].cw = NULL;
 		}
 	}
 }

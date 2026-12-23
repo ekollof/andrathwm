@@ -59,7 +59,10 @@ BACKEND_XINERAMAFLAGS =
 BACKEND_RANDRFLAGS    =
 BACKEND_XSSFLAGS      =
 BACKEND_SNIFLAGS      =
-BACKEND_COMPOSITORFLAGS =
+# Non-X11 builds still define COMPOSITOR: the compositor API is provided
+# by compositor_none.c (all no-ops) instead of the X11 EGL/XRender files,
+# keeping every call site identical across backends. No compositor libs.
+BACKEND_COMPOSITORFLAGS = -DCOMPOSITOR
 BACKEND_COMPOSITORLIBS  =
 endif
 

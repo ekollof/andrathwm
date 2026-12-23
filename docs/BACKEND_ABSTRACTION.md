@@ -78,7 +78,11 @@ at the protocol level.
 ### Out of scope
 
 - The compositor (`compositor.c`, `compositor_egl.c`, `compositor_xrender.c`).
-  It remains X11-only and is not touched on this branch.
+  The X11 implementation remains as-is, but every component must have a
+  retargetable backend: non-X11 builds link `compositor_none.c`, a no-op
+  implementation of the full compositor public API (`compositor.h`), so
+  core call sites stay identical on every backend (a future Wayland
+  compositor plugs in behind the same API).
 - Any Wayland/wlroots implementation code.
 - Per-monitor fractional DPI.
 - Session save/restore (Step 7 of the WMState refactor — not yet).
