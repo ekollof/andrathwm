@@ -157,8 +157,9 @@ spawn(const Arg *arg)
 		dmenumon[0] = '0' + g_awm_selmon->num;
 	pid = fork();
 	if (pid == 0) {
-		if (xc)
-			close(xcb_get_file_descriptor(xc));
+#ifdef BACKEND_X11
+		close(g_wm_backend->get_connection_fd(&g_plat));
+#endif
 		setsid();
 
 		sigemptyset(&sa.sa_mask);
@@ -186,8 +187,9 @@ spawnscratch(const Arg *arg)
 	assert(((char **) arg->v)[1] != NULL);
 	pid = fork();
 	if (pid == 0) {
-		if (xc)
-			close(xcb_get_file_descriptor(xc));
+#ifdef BACKEND_X11
+		close(g_wm_backend->get_connection_fd(&g_plat));
+#endif
 		setsid();
 
 		/* The WM ignores SIGCHLD; do not leak that disposition to the

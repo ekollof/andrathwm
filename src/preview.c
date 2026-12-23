@@ -117,6 +117,7 @@ static xcb_render_query_pict_formats_reply_t *pv_rfmts  = NULL;
 static void
 pv_ensure_xcb(void)
 {
+#ifdef BACKEND_X11
 	const char           *dname;
 	int                   scr_num = 0;
 	xcb_screen_iterator_t it;
@@ -146,6 +147,12 @@ pv_ensure_xcb(void)
 	xcb_render_query_pict_formats_cookie_t ck =
 	    xcb_render_query_pict_formats(pv_xc);
 	pv_rfmts = xcb_render_query_pict_formats_reply(pv_xc, ck, NULL);
+#else
+	/* Non-X11 backend: no XCB connection (xcb_connect on a Wayland
+	 * display name would fail or reach the wrong server).  pv_xc stays
+	 * NULL and pv_build_thumb() early-returns, so previews degrade to
+	 * title-only cards instead of crashing. */
+#endif
 }
 
 static xcb_render_pictformat_t

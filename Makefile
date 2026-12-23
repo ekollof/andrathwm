@@ -8,30 +8,35 @@ include config.mk
 SRCDIR = src
 BUILDDIR = build
 
-# Drawing backend: pure Cairo backend (src/drw_cairo.c) is the default.
-# Use 'make DRW_LEGACY=1' to fall back to the hybrid XCB+Cairo backend (src/drw.c).
-# Note: drw.c does not yet implement drw_draw_statusd(), so DRW_LEGACY=1
-# currently fails to link. Use the default backend.
-ifdef DRW_LEGACY
-DRW_SRC = drw.c
+# Backend-specific sources (only compiled for the matching BACKEND).
+ifeq ($(BACKEND),X11)
+RENDER_SRC    = render_cairo_xcb.c
+PLATFORM_SRC  = platform_x11.c platform_x11_source.c
+PLATFORM_SPECIFIC = ewmh.c systray.c wm_properties_x11.c \
+	compositor.c compositor_egl.c compositor_xrender.c
+XIDLE_BIN     = xidle
 else
-DRW_SRC = drw_cairo.c
+RENDER_SRC    = render_stub.c
+PLATFORM_SRC  = platform_wayland_stub.c platform_source_stub.c
+# Compositor retargets to the none backend: same public API, all no-ops,
+# so core call sites stay live (and identical) on every backend.
+PLATFORM_SPECIFIC = compositor_none.c
+XIDLE_BIN     =
 endif
 
-SRC = $(DRW_SRC) awm.c util.c menu.c dbus.c icon.c sni.c log.c \
-	client.c monitor.c events.c ewmh.c systray.c spawn.c xrdb.c \
-	status.c status_util.c status_components.c xsource.c \
-	compositor.c compositor_egl.c compositor_xrender.c switcher.c \
-	wmstate.c
+SRC = $(RENDER_SRC) $(PLATFORM_SRC) awm.c util.c menu.c dbus.c icon.c sni.c log.c \
+	client.c monitor.c events.c $(PLATFORM_SPECIFIC) spawn.c xrdb.c \
+	status.c status_util.c status_components.c switcher.c \
+	wmstate.c wm_properties_stub.c
 SRCS = $(addprefix $(SRCDIR)/,$(SRC))
 OBJ = $(addprefix $(BUILDDIR)/,$(SRC:.c=.o))
 
 # awm-ui: separate GTK helper process (launcher + SNI menus)
-UI_SRC  = $(DRW_SRC) awm_ui.c launcher.c icon.c log.c util.c notif.c preview.c
+UI_SRC  = awm_ui.c launcher.c icon.c log.c util.c notif.c preview.c
 UI_SRCS = $(addprefix $(SRCDIR)/,$(UI_SRC))
 UI_OBJ  = $(addprefix $(BUILDDIR)/ui_,$(UI_SRC:.c=.o))
 
-all: $(BUILDDIR) compile_flags.txt awm awm-ui xidle
+all: $(BUILDDIR) compile_flags.txt awm awm-ui $(XIDLE_BIN)
 
 $(BUILDDIR):
 	mkdir -p $(BUILDDIR)
@@ -89,8 +94,10 @@ install: all
 	chmod 755 ${DESTDIR}${PREFIX}/bin/awm
 	cp -f awm-ui ${DESTDIR}${PREFIX}/bin
 	chmod 755 ${DESTDIR}${PREFIX}/bin/awm-ui
+ifeq ($(BACKEND),X11)
 	cp -f xidle ${DESTDIR}${PREFIX}/bin
 	chmod 755 ${DESTDIR}${PREFIX}/bin/xidle
+endif
 	mkdir -p ${DESTDIR}${MANPREFIX}/man1
 	sed "s/VERSION/${VERSION}/g" < awm.1 > ${DESTDIR}${MANPREFIX}/man1/awm.1
 	chmod 644 ${DESTDIR}${MANPREFIX}/man1/awm.1
@@ -104,16 +111,45 @@ uninstall:
 compile_flags: compile_flags.txt
 
 # Test suite — no XCB/GTK linking; only pure-C modules.
-TEST_CC    = clang
+TEST_CC     = clang
 TEST_CFLAGS = -std=c11 -pedantic -Werror -Wall -I. -Isrc -Itests
-TEST_SRCS  = src/status_util.c src/log.c
-TEST_BINS  = build/test_status_util
+TEST_SRCS   = src/status_util.c src/log.c
+TEST_BINS   = build/test_status_util
+
+# Full-flags test suite: tests that include a .c file directly and need
+# all XCB/GLib/Cairo/GTK/D-Bus type definitions available, but do NOT
+# actually open an X connection at runtime.
+TEST_FULL_CFLAGS = -std=c11 -pedantic -Werror -Wall -I. -Isrc -Itests \
+	$(shell pkg-config --cflags xcb xcb-icccm xcb-randr xcb-keysyms \
+	    xcb-xinerama xcb-cursor xcb-renderutil pangocairo glib-2.0 \
+	    cairo gtk+-3.0 dbus-1) \
+	-DXINERAMA -DXRANDR -DCOMPOSITOR -DSTATUSNOTIFIER -DXSS \
+	-DBACKEND_X11 \
+	-DVERSION=\"$(VERSION)\" -D_DEFAULT_SOURCE -D_BSD_SOURCE \
+	-D_XOPEN_SOURCE=700L
+TEST_FULL_LIBS = $(shell pkg-config --libs xcb xcb-icccm xcb-randr \
+	xcb-keysyms xcb-xinerama xcb-cursor xcb-renderutil pangocairo \
+	glib-2.0 cairo)
+TEST_FULL_BINS = build/test_xrdb build/test_monitor build/test_client \
+	build/test_sizehints
 
 build/test_status_util: tests/test_status_util.c $(TEST_SRCS) tests/greatest.h | $(BUILDDIR)
 	$(TEST_CC) $(TEST_CFLAGS) -o $@ tests/test_status_util.c $(TEST_SRCS)
 
-test: $(TEST_BINS)
-	@for t in $(TEST_BINS); do \
+build/test_xrdb: tests/test_xrdb.c tests/greatest.h config.h | $(BUILDDIR)
+	$(TEST_CC) $(TEST_FULL_CFLAGS) -o $@ tests/test_xrdb.c $(TEST_FULL_LIBS)
+
+build/test_monitor: tests/test_monitor.c tests/greatest.h config.h | $(BUILDDIR)
+	$(TEST_CC) $(TEST_FULL_CFLAGS) -o $@ tests/test_monitor.c $(TEST_FULL_LIBS)
+
+build/test_client: tests/test_client.c tests/greatest.h config.h | $(BUILDDIR)
+	$(TEST_CC) $(TEST_FULL_CFLAGS) -o $@ tests/test_client.c $(TEST_FULL_LIBS)
+
+build/test_sizehints: tests/test_sizehints.c tests/greatest.h config.h | $(BUILDDIR)
+	$(TEST_CC) $(TEST_FULL_CFLAGS) -o $@ tests/test_sizehints.c $(TEST_FULL_LIBS)
+
+test: $(TEST_BINS) $(TEST_FULL_BINS)
+	@for t in $(TEST_BINS) $(TEST_FULL_BINS); do \
 		echo "Running $$t ..."; \
 		$$t || exit 1; \
 	done

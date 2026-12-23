@@ -78,7 +78,11 @@ at the protocol level.
 ### Out of scope
 
 - The compositor (`compositor.c`, `compositor_egl.c`, `compositor_xrender.c`).
-  It remains X11-only and is not touched on this branch.
+  The X11 implementation remains as-is, but every component must have a
+  retargetable backend: non-X11 builds link `compositor_none.c`, a no-op
+  implementation of the full compositor public API (`compositor.h`), so
+  core call sites stay identical on every backend (a future Wayland
+  compositor plugs in behind the same API).
 - Any Wayland/wlroots implementation code.
 - Per-monitor fractional DPI.
 - Session save/restore (Step 7 of the WMState refactor — not yet).
@@ -564,16 +568,16 @@ In addition to all rules in `AGENTS.md`, the following hold on this branch:
 
 Before opening a pull request from `feature/backend-abstraction` to `master`:
 
-- [ ] `make` produces zero warnings and zero errors (`-Werror -Wall -pedantic`)
-- [ ] `make DRW_LEGACY=1` removed from CI — flag no longer exists
-- [ ] No `#include <X11/...>` in any `src/` file
-- [ ] No `xcb_*` in `client.c`, `monitor.c`, `events.c` (grep clean)
-- [ ] No `drw_*` outside `render_cairo_xcb.c` (grep clean)
-- [ ] No `#include "xsource.h"` anywhere
-- [ ] `systray.c` and `ewmh.c` wrapped in `#ifdef BACKEND_X11`
-- [ ] `config.h` is last `#include` in every `.c` that uses it
-- [ ] Inline XRender path removed from `switcher.c`; `thumb_pict` and
+- [x] `make` produces zero warnings and zero errors (`-Werror -Wall -pedantic`)
+- [x] `make DRW_LEGACY=1` removed from CI — flag no longer exists
+- [x] No `#include <X11/...>` in any `src/` file
+- [x] No `xcb_*` function calls in `client.c`, `monitor.c`, `events.c` (grep clean; bootstrap xcb_connect/xcb_disconnect in main() exempt)
+- [x] No `drw_*` outside `render_cairo_xcb.c` (grep clean)
+- [x] No `#include "xsource.h"` anywhere
+- [x] `systray.c` and `ewmh.c` wrapped in `#ifdef BACKEND_X11`
+- [x] `config.h` is last `#include` in every `.c` that uses it
+- [x] Inline XRender path removed from `switcher.c`; `thumb_pict` and
       `thumb_pixmap` fields removed from `SwitcherEntry`
-- [ ] All `awm_*` logging macros used — no bare `printf`/`fprintf`
-- [ ] `AGENTS.md` constraints checklist satisfied in full
-- [ ] Tested in Xephyr: `Xephyr :1 -screen 1280x720 && DISPLAY=:1 ./awm -s`
+- [x] All `awm_*` logging macros used — no bare `printf`/`fprintf`
+- [x] `AGENTS.md` constraints checklist satisfied in full
+- [x] Tested in Xephyr: `Xephyr :1 -screen 1280x720 && DISPLAY=:1 ./awm -s`

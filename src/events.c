@@ -7,33 +7,38 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include "client.h"
 #include "compositor.h"
-#include "ewmh.h"
-#include "drw.h"
 #include "monitor.h"
 #include "spawn.h"
 #include "switcher.h"
 #include "systray.h"
+#ifdef BACKEND_X11
+#include "ewmh.h"
+#endif
 #include "wmstate.h"
+#include "wm_properties.h"
 #include "xrdb.h"
 #include "config.h"
 
 void
-buttonpress(xcb_generic_event_t *e)
+buttonpress(AwmEvent *e)
 {
-	unsigned int              i, x, click;
-	Arg                       arg = { 0 };
-	Client                   *c;
-	Monitor                  *m;
-	xcb_button_press_event_t *ev = (xcb_button_press_event_t *) e;
+	unsigned int i, x, click;
+	Arg          arg = { 0 };
+	Client      *c;
+	Monitor     *m;
 
 	click = ClkRootWin;
 	/* focus monitor if necessary */
-	if ((m = wintomon(ev->event)) && m != g_awm_selmon) {
+	if ((m = wintomon(e->window)) && m != g_awm_selmon) {
 		unfocus(g_awm_selmon->sel, 1);
 		g_awm_set_selmon(m);
 		focus(NULL);
 	}
-	if (ev->event == g_awm_selmon->barwin) {
+	if (e->window == g_awm_selmon->barwin) {
+		int stw = 0; /* systray width — 0 on non-X11 */
+#ifdef BACKEND_X11
+		stw = (int) getsystraywidth();
+#endif
 		x = 0; /* i is (re)set by the tag loop below */
 		/* Calculate x position after tags (accounting for hidden empty tags)
 		 */
@@ -49,19 +54,20 @@ buttonpress(xcb_generic_event_t *e)
 				continue;
 
 			int tw = TEXTW(tags[i]);
-			if (ev->event_x < x + tw) {
+			if (e->button.event_x < (int) (x + (unsigned int) tw)) {
 				click  = ClkTagBar;
 				arg.ui = 1 << i;
 				break;
 			}
-			x += tw;
+			x += (unsigned int) tw;
 		}
 
 		if (i >= LENGTH(tags) &&
-		    ev->event_x < x + TEXTW(g_awm_selmon->ltsymbol))
+		    e->button.event_x <
+		        (int) (x + (unsigned int) TEXTW(g_awm_selmon->ltsymbol)))
 			click = ClkLtSymbol;
-		else if (ev->event_x > g_awm_selmon->ww -
-		        drw_draw_statusd(drw, 0, 0, 0, 0, stext) - getsystraywidth())
+		else if (e->button.event_x > g_awm_selmon->ww -
+		        g_render_backend->draw_statusd(drw, 0, 0, 0, 0, stext) - stw)
 			click = ClkStatusText;
 		else if (i >= LENGTH(tags)) {
 			/* Awesomebar - find which window was clicked */
@@ -69,7 +75,7 @@ buttonpress(xcb_generic_event_t *e)
 			c     = NULL;
 
 			/* Add layout symbol width to x position */
-			x += TEXTW(g_awm_selmon->ltsymbol);
+			x += (unsigned int) TEXTW(g_awm_selmon->ltsymbol);
 
 			int n = 0;
 			for (Client *t = g_awm.clients_head; t; t = t->next)
@@ -77,16 +83,17 @@ buttonpress(xcb_generic_event_t *e)
 					n++;
 
 			if (n > 0) {
-				int tw        = drw_draw_statusd(drw, 0, 0, 0, 0, stext);
-				int stw       = getsystraywidth();
-				int remainder = m->ww - tw - stw - x;
+				int tw =
+				    g_render_backend->draw_statusd(drw, 0, 0, 0, 0, stext);
+				int remainder = m->ww - tw - stw - (int) x;
 				int tabw      = remainder / n;
-				int cx        = x;
+				int cx        = (int) x;
 
 				for (Client *t = g_awm.clients_head; t; t = t->next) {
 					if (!(t->tags & m->tagset[m->seltags]))
 						continue;
-					if (ev->event_x >= cx && ev->event_x < cx + tabw) {
+					if (e->button.event_x >= cx &&
+					    e->button.event_x < cx + tabw) {
 						c = t;
 						break;
 					}
@@ -97,37 +104,40 @@ buttonpress(xcb_generic_event_t *e)
 			if (c)
 				arg.v = c;
 		}
-	} else if ((c = wintoclient(ev->event))) {
+	} else if ((c = wintoclient(e->window))) {
 		focus(c);
 		restack(g_awm_selmon);
-		xcb_allow_events(xc, XCB_ALLOW_REPLAY_POINTER, XCB_CURRENT_TIME);
-		xflush();
+		g_wm_backend->allow_events(
+		    &g_plat, AWM_ALLOW_REPLAY_POINTER, WM_CURRENT_TIME);
+		g_wm_backend->flush(&g_plat);
 		click = ClkClientWin;
 	}
 #ifdef STATUSNOTIFIER
 	/* Check if click is on SNI icon */
 	else {
-		SNIItem *sni_item = sni_find_item_by_window(ev->event);
+		SNIItem *sni_item = sni_find_item_by_window(e->window);
 		if (sni_item) {
 			/* Release the passive-grab pointer sync before handing off to
 			 * GTK — without this the X server keeps the pointer frozen and
 			 * GTK's subsequent seat-grab (for the popup menu) either fails
 			 * or never releases, killing awm's key bindings.
 			 * Use ASYNC_POINTER (not SYNC_POINTER) so the pointer is freed
-			 * unconditionally without replaying the event back to the root,
-			 * which would cause a grab race with GTK's menu seat-grab. */
-			xcb_allow_events(xc, XCB_ALLOW_ASYNC_POINTER, ev->time);
-			xcb_flush(xc);
-			sni_handle_click(
-			    ev->event, ev->detail, ev->root_x, ev->root_y, ev->time);
+			 * unconditionally without replaying the event back to the
+			 * g_plat.root, which would cause a grab race with GTK's menu
+			 * seat-grab. */
+			g_wm_backend->allow_events(
+			    &g_plat, AWM_ALLOW_ASYNC_POINTER, e->button.time);
+			g_wm_backend->flush(&g_plat);
+			sni_handle_click(e->window, e->button.button, e->button.root_x,
+			    e->button.root_y, e->button.time);
 			return; /* Don't process further */
 		}
 	}
 #endif
 	for (i = 0; i < LENGTH(buttons); i++)
 		if (click == buttons[i].click && buttons[i].func &&
-		    buttons[i].button == ev->detail &&
-		    CLEANMASK(buttons[i].mask) == CLEANMASK(ev->state))
+		    buttons[i].button == e->button.button &&
+		    CLEANMASK(buttons[i].mask) == CLEANMASK(e->button.state))
 			buttons[i].func((click == ClkTagBar && buttons[i].arg.i == 0) ||
 			            click == ClkWinTitle
 			        ? &arg
@@ -137,49 +147,23 @@ buttonpress(xcb_generic_event_t *e)
 void
 checkotherwm(void)
 {
-	uint32_t             mask = XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT;
-	xcb_void_cookie_t    ck;
-	xcb_generic_error_t *err;
-
-	/* root is not yet set when this is called (setup() runs after us),
-	 * so derive it directly from the XCB setup data. */
-	if (!root) {
-		xcb_screen_iterator_t sit =
-		    xcb_setup_roots_iterator(xcb_get_setup(xc));
-		int i;
-		for (i = 0; i < screen; i++)
-			xcb_screen_next(&sit);
-		root = sit.data->root;
-	}
-
-	/* Probe for another WM by requesting SubstructureRedirect on root.
-	 * Only one client may hold this mask; xcb_request_check returns an
-	 * error synchronously if another WM is already running. */
-	ck = xcb_change_window_attributes_checked(
-	    xc, root, XCB_CW_EVENT_MASK, &mask);
-	err = xcb_request_check(xc, ck);
-	if (err) {
-		free(err);
-		die("awm: another window manager is already running");
-	}
-	/* XCB error handler is wired in x_dispatch_cb — nothing to register here
-	 */
+	g_wm_backend->check_other_wm(&g_plat);
 }
 
 void
-clientmessage(xcb_generic_event_t *e)
+clientmessage(AwmEvent *e)
 {
-	xcb_client_message_event_t *cme = (xcb_client_message_event_t *) e;
-	Client                     *c   = wintoclient(cme->window);
-	unsigned int                i;
+	Client      *c = wintoclient(e->window);
+	unsigned int i;
 
-	if (showsystray && systray && cme->window == systray->win &&
-	    cme->type == netatom[NetSystemTrayOP]) {
+#ifdef BACKEND_X11
+	if (showsystray && systray && e->window == systray->win &&
+	    e->client_message.msg_type == g_plat.netatom[NetSystemTrayOP]) {
 		/* add systray icons */
-		if (cme->data.data32[1] == SYSTEM_TRAY_REQUEST_DOCK) {
+		if (e->client_message.data[1] == SYSTEM_TRAY_REQUEST_DOCK) {
 			if (!(c = (Client *) calloc(1, sizeof(Client))))
 				die("fatal: could not malloc() %u bytes\n", sizeof(Client));
-			if (!(c->win = cme->data.data32[2])) {
+			if (!(c->win = (WinId) e->client_message.data[2])) {
 				free(c);
 				return;
 			}
@@ -187,17 +171,15 @@ clientmessage(xcb_generic_event_t *e)
 			c->next        = systray->icons;
 			systray->icons = c;
 			{
-				xcb_get_geometry_cookie_t ck = xcb_get_geometry(xc, c->win);
-				xcb_get_geometry_reply_t *gr =
-				    xcb_get_geometry_reply(xc, ck, NULL);
-				if (gr) {
-					c->w = c->oldw = gr->width;
-					c->h = c->oldh = gr->height;
-					c->oldbw       = gr->border_width;
-					free(gr);
+				int gx, gy, gw, gh, gbw;
+				if (g_wm_backend->get_geometry(
+				        &g_plat, c->win, &gx, &gy, &gw, &gh, &gbw)) {
+					c->w = c->oldw = gw;
+					c->h = c->oldh = gh;
+					c->oldbw       = gbw;
 				} else {
-					c->w = c->oldw = bh;
-					c->h = c->oldh = bh;
+					c->w = c->oldw = g_plat.bh;
+					c->h = c->oldh = g_plat.bh;
 					c->oldbw       = 0;
 				}
 			}
@@ -208,44 +190,46 @@ clientmessage(xcb_generic_event_t *e)
 			c->tags = 1;
 			updatesizehints(c);
 			updatesystrayicongeom(c, c->w, c->h);
-			xcb_change_save_set(xc, XCB_SET_MODE_INSERT, c->win);
+			g_wm_backend->change_save_set(&g_plat, c->win, 1);
 			{
-				uint32_t mask = XCB_EVENT_MASK_STRUCTURE_NOTIFY |
-				    XCB_EVENT_MASK_PROPERTY_CHANGE |
-				    XCB_EVENT_MASK_RESIZE_REDIRECT;
-				xcb_change_window_attributes(
-				    xc, c->win, XCB_CW_EVENT_MASK, &mask);
+				uint32_t mask = AWM_EVENT_MASK_STRUCTURE_NOTIFY |
+				    AWM_EVENT_MASK_PROPERTY_CHANGE |
+				    AWM_EVENT_MASK_RESIZE_REDIRECT;
+				g_wm_backend->change_attr(
+				    &g_plat, c->win, AWM_CW_EVENT_MASK, &mask);
 			}
-			xcb_reparent_window(xc, c->win, systray->win, 0, 0);
+			g_wm_backend->reparent_window(&g_plat, c->win, systray->win, 0, 0);
 			/* use bar background so icon blends with the bar */
 			{
 				uint32_t bg = clr_to_argb(&scheme[SchemeNorm][ColBg]);
-				xcb_change_window_attributes(
-				    xc, c->win, XCB_CW_BACK_PIXEL, &bg);
+				g_wm_backend->change_attr(
+				    &g_plat, c->win, AWM_CW_BACK_PIXEL, &bg);
 			}
 			/* Send XEMBED_EMBEDDED_NOTIFY to complete embedding per spec.
 			 * data1 = embedder window, data2 = protocol version */
-			sendevent(c->win, xatom[Xembed], XCB_EVENT_MASK_STRUCTURE_NOTIFY,
-			    XCB_CURRENT_TIME, XEMBED_EMBEDDED_NOTIFY, 0, systray->win,
-			    XEMBED_VERSION);
-			xflush();
+			sendevent(c->win, g_plat.xatom[Xembed],
+			    AWM_EVENT_MASK_STRUCTURE_NOTIFY, WM_CURRENT_TIME,
+			    XEMBED_EMBEDDED_NOTIFY, 0, systray->win, XEMBED_VERSION);
+			g_wm_backend->flush(&g_plat);
 			resizebarwin(g_awm_selmon);
 			updatesystray();
-			setclientstate(c, XCB_ICCCM_WM_STATE_NORMAL);
+			setclientstate(c, AWM_WM_STATE_NORMAL);
 		}
 		return;
 	}
+#endif /* BACKEND_X11 */
 
 	if (!c)
 		return;
-	if (cme->type == netatom[NetWMState]) {
-		if (cme->data.data32[1] == netatom[NetWMFullscreen] ||
-		    cme->data.data32[2] == netatom[NetWMFullscreen])
+	if (e->client_message.msg_type == g_plat.netatom[NetWMState]) {
+		if (e->client_message.data[1] == g_plat.netatom[NetWMFullscreen] ||
+		    e->client_message.data[2] == g_plat.netatom[NetWMFullscreen])
 			setfullscreen(c,
-			    (cme->data.data32[0] == 1 /* _NET_WM_STATE_ADD    */
-			        || (cme->data.data32[0] == 2 /* _NET_WM_STATE_TOGGLE */ &&
-			               !c->isfullscreen)));
-	} else if (cme->type == netatom[NetActiveWindow]) {
+			    (e->client_message.data[0] == 1 /* _NET_WM_STATE_ADD    */
+			        ||
+			        (e->client_message.data[0] == 2 /* _NET_WM_STATE_TOGGLE */
+			            && !c->isfullscreen)));
+	} else if (e->client_message.msg_type == g_plat.netatom[NetActiveWindow]) {
 		for (i = 0; i < LENGTH(tags) && !((1 << i) & c->tags); i++)
 			;
 		if (i < LENGTH(tags)) {
@@ -255,43 +239,43 @@ clientmessage(xcb_generic_event_t *e)
 			focus(c);
 			restack(g_awm_selmon);
 		}
-	} else if (cme->type == netatom[NetCloseWindow]) {
+	} else if (e->client_message.msg_type == g_plat.netatom[NetCloseWindow]) {
 		/* _NET_CLOSE_WINDOW client message */
-		if (!sendevent(c->win, wmatom[WMDelete], 0, wmatom[WMDelete],
-		        XCB_CURRENT_TIME, 0, 0, 0)) {
-
-			xcb_grab_server(xc);
-			xcb_set_close_down_mode(xc, XCB_CLOSE_DOWN_DESTROY_ALL);
-			xcb_kill_client(xc, c->win);
-			xcb_ungrab_server(xc);
+		if (!wmprop_send_event(c->win, g_plat.wmatom[WMDelete], 0,
+		        g_plat.wmatom[WMDelete], WM_CURRENT_TIME, 0, 0, 0)) {
+			g_wm_backend->kill_client_hard(&g_plat, c->win);
 		}
-		xflush();
-	} else if (cme->type == netatom[NetMoveResizeWindow]) {
+		g_wm_backend->flush(&g_plat);
+	} else if (e->client_message.msg_type ==
+	    g_plat.netatom[NetMoveResizeWindow]) {
 		/* _NET_MOVERESIZE_WINDOW client message */
 		int          x, y, w, h;
-		unsigned int gravity_flags = cme->data.data32[0];
+		unsigned int gravity_flags = e->client_message.data[0];
 
-		x = (gravity_flags & (1 << 8)) ? (int) cme->data.data32[1] : c->x;
-		y = (gravity_flags & (1 << 9)) ? (int) cme->data.data32[2] : c->y;
-		w = (gravity_flags & (1 << 10)) ? (int) cme->data.data32[3] : c->w;
-		h = (gravity_flags & (1 << 11)) ? (int) cme->data.data32[4] : c->h;
+		x = (gravity_flags & (1 << 8)) ? (int) e->client_message.data[1]
+		                               : c->x;
+		y = (gravity_flags & (1 << 9)) ? (int) e->client_message.data[2]
+		                               : c->y;
+		w = (gravity_flags & (1 << 10)) ? (int) e->client_message.data[3]
+		                                : c->w;
+		h = (gravity_flags & (1 << 11)) ? (int) e->client_message.data[4]
+		                                : c->h;
 
 		resize(c, x, y, w, h, 1);
 	}
 }
 
 void
-configurenotify(xcb_generic_event_t *e)
+configurenotify(AwmEvent *e)
 {
-	Monitor                      *m;
-	Client                       *c;
-	xcb_configure_notify_event_t *ev = (xcb_configure_notify_event_t *) e;
+	Monitor *m;
+	Client  *c;
 
-	if (ev->window == root) {
-		sw = ev->width;
-		sh = ev->height;
+	if (e->window == g_plat.root) {
+		g_plat.sw = e->configure.w;
+		g_plat.sh = e->configure.h;
 		if (updategeom()) {
-			drw_resize(drw, sw, bh);
+			g_render_backend->resize(drw, g_plat.sw, g_plat.bh);
 			updatebars();
 			FOR_EACH_MON(m)
 			{
@@ -306,10 +290,9 @@ configurenotify(xcb_generic_event_t *e)
 							(uint32_t) m->mw,
 							(uint32_t) m->mh,
 						};
-						xcb_configure_window(xc, c->win,
-						    XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
-						        XCB_CONFIG_WINDOW_WIDTH |
-						        XCB_CONFIG_WINDOW_HEIGHT,
+						g_wm_backend->configure_win(&g_plat, c->win,
+						    AWM_CONFIG_WIN_X | AWM_CONFIG_WIN_Y |
+						        AWM_CONFIG_WIN_WIDTH | AWM_CONFIG_WIN_HEIGHT,
 						    vals);
 						c->x = m->mx;
 						c->y = m->my;
@@ -322,7 +305,7 @@ configurenotify(xcb_generic_event_t *e)
 			focus(NULL);
 			arrange(NULL);
 			FOR_EACH_MON(m)
-			updateworkarea(m);
+			wmprop_update_workarea(m);
 		}
 #ifdef COMPOSITOR
 		compositor_notify_screen_resize();
@@ -332,42 +315,41 @@ configurenotify(xcb_generic_event_t *e)
 }
 
 void
-configurerequest(xcb_generic_event_t *e)
+configurerequest(AwmEvent *e)
 {
-	Client                        *c;
-	Monitor                       *m;
-	xcb_configure_request_event_t *ev = (xcb_configure_request_event_t *) e;
+	Client  *c;
+	Monitor *m;
 
-	if ((c = wintoclient(ev->window))) {
+	if ((c = wintoclient(e->window))) {
 		if (c->isfullscreen) {
 			/* Don't let clients move/resize themselves while fullscreen;
 			 * just echo back the current geometry so they don't hang. */
 			configure(c);
-			xflush();
+			g_wm_backend->flush(&g_plat);
 			return;
 		}
-		if (ev->value_mask & XCB_CONFIG_WINDOW_BORDER_WIDTH)
-			c->bw = ev->border_width;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_BORDER_WIDTH)
+			c->bw = e->configure_req.bw;
 		else if (c->isfloating ||
 		    !c->mon->lt[c->mon->sellt]->arrange) {
 			m = c->mon;
 			if (!c->issteam) {
-				if (ev->value_mask & XCB_CONFIG_WINDOW_X) {
+				if (e->configure_req.value_mask & AWM_CONFIG_WIN_X) {
 					c->oldx = c->x;
-					c->x    = m->mx + ev->x;
+					c->x    = m->mx + e->configure_req.x;
 				}
-				if (ev->value_mask & XCB_CONFIG_WINDOW_Y) {
+				if (e->configure_req.value_mask & AWM_CONFIG_WIN_Y) {
 					c->oldy = c->y;
-					c->y    = m->my + ev->y;
+					c->y    = m->my + e->configure_req.y;
 				}
 			}
-			if (ev->value_mask & XCB_CONFIG_WINDOW_WIDTH) {
+			if (e->configure_req.value_mask & AWM_CONFIG_WIN_WIDTH) {
 				c->oldw = c->w;
-				c->w    = ev->width;
+				c->w    = e->configure_req.w;
 			}
-			if (ev->value_mask & XCB_CONFIG_WINDOW_HEIGHT) {
+			if (e->configure_req.value_mask & AWM_CONFIG_WIN_HEIGHT) {
 				c->oldh = c->h;
-				c->h    = ev->height;
+				c->h    = e->configure_req.h;
 			}
 			if ((c->x + c->w) > m->mx + m->mw && c->isfloating)
 				c->x = m->mx +
@@ -375,10 +357,10 @@ configurerequest(xcb_generic_event_t *e)
 			if ((c->y + c->h) > m->my + m->mh && c->isfloating)
 				c->y = m->my +
 				    (m->mh / 2 - HEIGHT(c) / 2); /* center in y direction */
-			if ((ev->value_mask &
-			        (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y)) &&
-			    !(ev->value_mask &
-			        (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT)))
+			if ((e->configure_req.value_mask &
+			        (AWM_CONFIG_WIN_X | AWM_CONFIG_WIN_Y)) &&
+			    !(e->configure_req.value_mask &
+			        (AWM_CONFIG_WIN_WIDTH | AWM_CONFIG_WIN_HEIGHT)))
 				configure(c);
 			if (ISVISIBLE(c, m)) {
 				uint32_t xywh[4] = {
@@ -387,63 +369,64 @@ configurerequest(xcb_generic_event_t *e)
 					(uint32_t) c->w,
 					(uint32_t) c->h,
 				};
-				xcb_configure_window(xc, c->win,
-				    XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
-				        XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT,
+				g_wm_backend->configure_win(&g_plat, c->win,
+				    AWM_CONFIG_WIN_X | AWM_CONFIG_WIN_Y |
+				        AWM_CONFIG_WIN_WIDTH | AWM_CONFIG_WIN_HEIGHT,
 				    xywh);
 			}
 		} else
 			configure(c);
 	} else {
 		/* Pass unmanaged window configure requests straight through.
-		 * Build the XCB value array in ascending bit-position order. */
+		 * Build the value array in ascending bit-position order. */
 		uint32_t vals[7];
 		int      n = 0;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_X)
-			vals[n++] = (uint32_t) (int32_t) ev->x;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_Y)
-			vals[n++] = (uint32_t) (int32_t) ev->y;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_WIDTH)
-			vals[n++] = (uint32_t) ev->width;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_HEIGHT)
-			vals[n++] = (uint32_t) ev->height;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_BORDER_WIDTH)
-			vals[n++] = (uint32_t) ev->border_width;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_SIBLING)
-			vals[n++] = (uint32_t) ev->sibling;
-		if (ev->value_mask & XCB_CONFIG_WINDOW_STACK_MODE)
-			vals[n++] = (uint32_t) ev->stack_mode;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_X)
+			vals[n++] = (uint32_t) (int32_t) e->configure_req.x;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_Y)
+			vals[n++] = (uint32_t) (int32_t) e->configure_req.y;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_WIDTH)
+			vals[n++] = (uint32_t) e->configure_req.w;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_HEIGHT)
+			vals[n++] = (uint32_t) e->configure_req.h;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_BORDER_WIDTH)
+			vals[n++] = (uint32_t) e->configure_req.bw;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_SIBLING)
+			vals[n++] = (uint32_t) e->configure_req.sibling;
+		if (e->configure_req.value_mask & AWM_CONFIG_WIN_STACK_MODE)
+			vals[n++] = (uint32_t) e->configure_req.stack_mode;
 		if (n > 0)
-			xcb_configure_window(xc, ev->window, ev->value_mask, vals);
+			g_wm_backend->configure_win(
+			    &g_plat, e->window, e->configure_req.value_mask, vals);
 	}
-	xflush();
+	g_wm_backend->flush(&g_plat);
 }
 
 void
-destroynotify(xcb_generic_event_t *e)
+destroynotify(AwmEvent *e)
 {
-	Client                     *c;
-	xcb_destroy_notify_event_t *ev = (xcb_destroy_notify_event_t *) e;
+	Client *c;
 
-	if ((c = wintoclient(ev->window)))
+	if ((c = wintoclient(e->window)))
 		unmanage(c, 1);
-	else if ((c = wintosystrayicon(ev->window))) {
+#ifdef BACKEND_X11
+	else if ((c = wintosystrayicon(e->window))) {
 		removesystrayicon(c);
 		resizebarwin(g_awm_selmon);
 		updatesystray();
 	}
+#endif /* BACKEND_X11 */
 }
 
 void
-enternotify(xcb_generic_event_t *e)
+enternotify(AwmEvent *e)
 {
-	Client                   *c;
-	Monitor                  *m;
-	xcb_enter_notify_event_t *ev = (xcb_enter_notify_event_t *) e;
+	Client  *c;
+	Monitor *m;
 
-	if ((ev->mode != XCB_NOTIFY_MODE_NORMAL ||
-	        ev->detail == XCB_NOTIFY_DETAIL_INFERIOR) &&
-	    ev->event != root)
+	if ((e->enter_leave_focus.mode != AWM_NOTIFY_MODE_NORMAL ||
+	        e->enter_leave_focus.detail == AWM_NOTIFY_DETAIL_INFERIOR) &&
+	    e->window != g_plat.root)
 		return;
 
 	/* While the launcher is open it owns keyboard focus; suppress
@@ -458,14 +441,14 @@ enternotify(xcb_generic_event_t *e)
 	/* Bar hover — trigger window preview popup */
 	FOR_EACH_MON(m)
 	{
-		if (ev->event == m->barwin) {
+		if (e->window == m->barwin) {
 			bar_hover_enter(m);
 			return;
 		}
 	}
 
-	c = wintoclient(ev->event);
-	m = c ? c->mon : wintomon(ev->event);
+	c = wintoclient(e->window);
+	m = c ? c->mon : wintomon(e->window);
 	if (m != g_awm_selmon) {
 		unfocus(g_awm_selmon->sel, 1);
 		g_awm_set_selmon(m);
@@ -476,12 +459,11 @@ enternotify(xcb_generic_event_t *e)
 }
 
 void
-leavenotify(xcb_generic_event_t *e)
+leavenotify(AwmEvent *e)
 {
-	Monitor                  *m;
-	xcb_leave_notify_event_t *ev = (xcb_leave_notify_event_t *) e;
+	Monitor *m;
 
-	if (ev->mode != XCB_NOTIFY_MODE_NORMAL)
+	if (e->enter_leave_focus.mode != AWM_NOTIFY_MODE_NORMAL)
 		return;
 
 	/* Bar un-hover — hide window preview popup.
@@ -493,7 +475,7 @@ leavenotify(xcb_generic_event_t *e)
 
 	FOR_EACH_MON(m)
 	{
-		if (ev->event == m->barwin) {
+		if (e->window == m->barwin) {
 			bar_hover_leave();
 			return;
 		}
@@ -501,140 +483,82 @@ leavenotify(xcb_generic_event_t *e)
 }
 
 void
-expose(xcb_generic_event_t *e)
+expose(AwmEvent *e)
 {
-	Monitor            *m;
-	xcb_expose_event_t *ev = (xcb_expose_event_t *) e;
+	Monitor *m;
 
-	if (ev->count == 0 && (m = wintomon(ev->window))) {
+	if (e->expose.count == 0 && (m = wintomon(e->window))) {
 		drawbar(m);
+#ifdef BACKEND_X11
 		if (m == g_awm_selmon)
 			updatesystray();
+#endif
 	}
-}
-
-/* Return 1 if `w` is a descendant of `ancestor` in the X window tree.
- * We walk up via XQueryTree, stopping at the root.  The depth is bounded by
- * the browser's internal widget hierarchy (typically 2–5 hops), so this is
- * cheap in practice. */
-static int
-iswindowdescendant(xcb_window_t w, xcb_window_t ancestor)
-{
-
-	while (w && w != ancestor && w != root) {
-		xcb_query_tree_reply_t *r =
-		    xcb_query_tree_reply(xc, xcb_query_tree(xc, w), NULL);
-		if (!r)
-			break;
-		w = r->parent;
-		free(r);
-	}
-	return w == ancestor;
 }
 
 /* there are some broken focus acquiring clients needing extra handling */
 void
-focusin(xcb_generic_event_t *e)
+focusin(AwmEvent *e)
 {
-	xcb_focus_in_event_t *ev = (xcb_focus_in_event_t *) e;
-
 	/* While the switcher is visible it must keep keyboard focus; prevent awm
 	 * from stealing it back to the previously focused client. */
 	if (switcher_active())
 		return;
 
-	if (!g_awm_selmon->sel || ev->event == g_awm_selmon->sel->win)
+	if (!g_awm_selmon->sel || e->window == g_awm_selmon->sel->win)
 		return;
 
 	/* Allow focus to move to a child window of the currently focused client
 	 * (e.g. an in-page widget, chat overlay, or popup inside a fullscreen
 	 * browser window).  Without this guard, focusin() would steal focus back
 	 * to the top-level client window, making those widgets unreachable. */
-	if (iswindowdescendant(ev->event, g_awm_selmon->sel->win))
+	if (g_wm_backend->is_window_descendant(
+	        &g_plat, e->window, g_awm_selmon->sel->win))
 		return;
 
 	/* Allow focus to move to override-redirect windows (e.g. the launcher).
 	 * These are unmanaged by the WM by design; stealing focus back would
 	 * make them permanently unfocusable. */
 	{
-		xcb_get_window_attributes_cookie_t ck =
-		    xcb_get_window_attributes(xc, ev->event);
-		xcb_get_window_attributes_reply_t *r =
-		    xcb_get_window_attributes_reply(xc, ck, NULL);
-		if (r) {
-			int or = r->override_redirect;
-			free(r);
-			if (or)
-				return;
-		}
+		int or = 0;
+		if (g_wm_backend->get_override_redirect(&g_plat, e->window, & or) &&
+		    or)
+			return;
 	}
 
-	setfocus(g_awm_selmon->sel);
+	wmprop_set_focus(g_awm_selmon->sel);
 }
 
 void
 grabkeys(void)
 {
-	updatenumlockmask();
-	{
-		unsigned int       i, j, k;
-		unsigned int       modifiers[] = { 0, XCB_MOD_MASK_LOCK, numlockmask,
-			      numlockmask | XCB_MOD_MASK_LOCK };
-		const xcb_setup_t *setup       = xcb_get_setup(xc);
-		xcb_keycode_t      kmin        = setup->min_keycode;
-		xcb_keycode_t      kmax        = setup->max_keycode;
-		int                count       = kmax - kmin + 1;
-
-		xcb_ungrab_key(xc, XCB_GRAB_ANY, root, XCB_MOD_MASK_ANY);
-
-		xcb_get_keyboard_mapping_cookie_t mck =
-		    xcb_get_keyboard_mapping(xc, kmin, (uint8_t) count);
-		xcb_get_keyboard_mapping_reply_t *mr =
-		    xcb_get_keyboard_mapping_reply(xc, mck, NULL);
-		if (!mr)
-			return;
-		int           skip = mr->keysyms_per_keycode;
-		xcb_keysym_t *syms = xcb_get_keyboard_mapping_keysyms(mr);
-		for (k = kmin; k <= kmax; k++)
-			for (i = 0; i < LENGTH(keys); i++)
-				if (keys[i].keysym == (KeySym) syms[(k - kmin) * skip])
-					for (j = 0; j < LENGTH(modifiers); j++)
-						xcb_grab_key(xc, 1, root,
-						    (uint16_t) (keys[i].mod | modifiers[j]),
-						    (xcb_keycode_t) k, XCB_GRAB_MODE_ASYNC,
-						    XCB_GRAB_MODE_ASYNC);
-		free(mr);
-	}
+	g_wm_backend->grab_keys_full(&g_plat);
 }
 
 void
-keypress(xcb_generic_event_t *e)
+keypress(AwmEvent *e)
 {
-	unsigned int           i;
-	xcb_keysym_t           keysym;
-	xcb_key_press_event_t *ev;
+	unsigned int i;
+	KeySym       keysym;
 
-	ev              = (xcb_key_press_event_t *) e;
-	last_event_time = ev->time;
-	keysym =
-	    xcb_key_symbols_get_keysym(keysyms, (xcb_keycode_t) ev->detail, 0);
+	last_event_time = e->key.time;
+	keysym = g_wm_backend->get_keysym(&g_plat, (WmKeycode) e->key.keycode, 0);
 
 	/* While the switcher is open, handle Tab/Escape/Return directly here
 	 * and suppress the normal keybinding dispatch.  The switcher GTK window
 	 * cannot receive key events because awm holds the X passive grab. */
 	if (switcher_active()) {
-		if ((KeySym) keysym == XKB_KEY_Escape) {
+		if (keysym == XKB_KEY_Escape) {
 			switcher_cancel_xkb(NULL);
 			return;
 		}
-		if ((KeySym) keysym == XKB_KEY_Return ||
-		    (KeySym) keysym == XKB_KEY_KP_Enter) {
+		if (keysym == XKB_KEY_Return || keysym == XKB_KEY_KP_Enter) {
 			switcher_confirm_xkb(NULL);
 			return;
 		}
-		if ((KeySym) keysym == XKB_KEY_Tab) {
+		if (keysym == XKB_KEY_Tab) {
 			/* Shift+Tab — state has Shift modifier */
-			if (ev->state & XCB_MOD_MASK_SHIFT)
+			if (e->key.state & WM_MOD_SHIFT)
 				switcher_prev(NULL);
 			else
 				switcher_next(NULL);
@@ -645,24 +569,21 @@ keypress(xcb_generic_event_t *e)
 	}
 
 	for (i = 0; i < LENGTH(keys); i++)
-		if ((KeySym) keysym == keys[i].keysym &&
-		    CLEANMASK(keys[i].mod) == CLEANMASK(ev->state) && keys[i].func)
+		if (keysym == keys[i].keysym &&
+		    CLEANMASK(keys[i].mod) == CLEANMASK(e->key.state) && keys[i].func)
 			keys[i].func(&(keys[i].arg));
 }
 
 void
-keyrelease(xcb_generic_event_t *e)
+keyrelease(AwmEvent *e)
 {
-	xcb_key_release_event_t *ev = (xcb_key_release_event_t *) e;
-	xcb_keysym_t             keysym =
-	    xcb_key_symbols_get_keysym(keysyms, (xcb_keycode_t) ev->detail, 0);
+	KeySym keysym =
+	    g_wm_backend->get_keysym(&g_plat, (WmKeycode) e->key.keycode, 0);
 
 	/* Confirm the switcher when the modifier that opened it is released */
 	if (switcher_active()) {
-		if ((KeySym) keysym == XKB_KEY_Alt_L ||
-		    (KeySym) keysym == XKB_KEY_Alt_R ||
-		    (KeySym) keysym == XKB_KEY_Super_L ||
-		    (KeySym) keysym == XKB_KEY_Super_R) {
+		if (keysym == XKB_KEY_Alt_L || keysym == XKB_KEY_Alt_R ||
+		    keysym == XKB_KEY_Super_L || keysym == XKB_KEY_Super_R) {
 			switcher_confirm_xkb(NULL);
 		}
 	}
@@ -678,7 +599,7 @@ fake_signal(void)
 	size_t len_fsignal, len_indicator = strlen(indicator);
 
 	/* Get root name property */
-	if (gettextprop(root, XCB_ATOM_WM_NAME, fsignal, sizeof(fsignal))) {
+	if (gettextprop(g_plat.root, AWM_ATOM_WM_NAME, fsignal, sizeof(fsignal))) {
 		len_fsignal = strlen(fsignal);
 
 		/* Check if this is indeed a fake signal */
@@ -694,7 +615,7 @@ fake_signal(void)
 			 * accumulating past 4 digits so a long digit string in the
 			 * root name (settable by any client) cannot overflow int
 			 * and wrap onto a configured signal number. */
-			for (i = signum = 0; i < strlen(str_signum); i++) {
+			for (i = signum = 0; i < (int) strlen(str_signum); i++) {
 				v = str_signum[i] - '0';
 				if (v >= 0 && v <= 9 && signum <= 999) {
 					signum = signum * 10 + v;
@@ -717,60 +638,54 @@ fake_signal(void)
 }
 
 void
-mappingnotify(xcb_generic_event_t *e)
+mappingnotify(AwmEvent *e)
 {
-	xcb_mapping_notify_event_t *ev = (xcb_mapping_notify_event_t *) e;
-
-	xcb_refresh_keyboard_mapping(keysyms, ev);
-	if (ev->request == XCB_MAPPING_KEYBOARD)
+	g_wm_backend->refresh_keyboard_mapping(&g_plat, e);
+	if (e->mapping.request == AWM_MAPPING_KEYBOARD)
 		grabkeys();
 }
 
 void
-maprequest(xcb_generic_event_t *e)
+maprequest(AwmEvent *e)
 {
-	xcb_map_request_event_t *ev = (xcb_map_request_event_t *) e;
-
 	Client *i;
-	if ((i = wintosystrayicon(ev->window))) {
+#ifdef BACKEND_X11
+	if ((i = wintosystrayicon(e->window))) {
 		/* Systray icon requested mapping - handle via updatesystray */
 		resizebarwin(g_awm_selmon);
 		updatesystray();
 		return;
 	}
+#else
+	(void) i;
+#endif /* BACKEND_X11 */
 
 	{
-		xcb_get_window_attributes_cookie_t ck =
-		    xcb_get_window_attributes(xc, ev->window);
-		xcb_get_window_attributes_reply_t *r =
-		    xcb_get_window_attributes_reply(xc, ck, NULL);
-		if (!r)
+		int override = 0;
+		if (!g_wm_backend->get_override_redirect(
+		        &g_plat, e->window, &override))
 			return;
-		int override = r->override_redirect;
-		free(r);
 		if (override)
 			return;
 	}
-	if (!wintoclient(ev->window)) {
-		xcb_get_geometry_cookie_t gck = xcb_get_geometry(xc, ev->window);
-		xcb_get_geometry_reply_t *gr  = xcb_get_geometry_reply(xc, gck, NULL);
-		if (gr) {
-			manage(ev->window, gr);
-			free(gr);
-		}
+	if (!wintoclient(e->window)) {
+		int gx, gy, gw, gh, gbw;
+		if (g_wm_backend->get_geometry(
+		        &g_plat, e->window, &gx, &gy, &gw, &gh, &gbw))
+			manage(e->window, gx, gy, gw, gh, gbw);
 	}
 }
 
 void
-motionnotify(xcb_generic_event_t *e)
+motionnotify(AwmEvent *e)
 {
-	static Monitor            *mon = NULL;
-	Monitor                   *m;
-	xcb_motion_notify_event_t *ev = (xcb_motion_notify_event_t *) e;
+	static Monitor *mon = NULL;
+	Monitor        *m;
 
-	if (ev->event != root)
+	if (e->window != g_plat.root)
 		return;
-	if ((m = recttomon(ev->root_x, ev->root_y, 1, 1)) != mon && mon) {
+	if ((m = recttomon(e->motion.root_x, e->motion.root_y, 1, 1)) != mon &&
+	    mon) {
 		unfocus(g_awm_selmon->sel, 1);
 		g_awm_set_selmon(m);
 		focus(NULL);
@@ -780,62 +695,64 @@ motionnotify(xcb_generic_event_t *e)
 }
 
 void
-propertynotify(xcb_generic_event_t *e)
+propertynotify(AwmEvent *e)
 {
-	Client                      *c;
-	xcb_window_t                 trans;
-	xcb_property_notify_event_t *ev = (xcb_property_notify_event_t *) e;
+	Client *c;
+	WinId   trans;
 
-	if ((c = wintosystrayicon(ev->window))) {
-		if (ev->atom == XCB_ATOM_WM_NORMAL_HINTS) {
+#ifdef BACKEND_X11
+	if ((c = wintosystrayicon(e->window))) {
+		if (e->property.atom == AWM_ATOM_WM_NORMAL_HINTS) {
 			updatesizehints(c);
 			updatesystrayicongeom(c, c->w, c->h);
 		} else
-			updatesystrayiconstate(c, ev);
+			updatesystrayiconstate(c, e->property.atom);
 		resizebarwin(g_awm_selmon);
 		updatesystray();
 	}
+#endif /* BACKEND_X11 */
 
-	if ((ev->window == root) && (ev->atom == XCB_ATOM_WM_NAME)) {
+	if ((e->window == g_plat.root) && (e->property.atom == AWM_ATOM_WM_NAME)) {
 		(void) fake_signal();
 		return;
-	} else if (ev->state == XCB_PROPERTY_DELETE)
+	} else if (e->property.state == AWM_PROPERTY_DELETE)
 		return; /* ignore */
-	else if ((c = wintoclient(ev->window))) {
-		switch (ev->atom) {
+	else if ((c = wintoclient(e->window))) {
+		switch (e->property.atom) {
 		default:
 			break;
-		case XCB_ATOM_WM_TRANSIENT_FOR:
+		case AWM_ATOM_WM_TRANSIENT_FOR:
 			if (!c->isfloating &&
-			    xcb_icccm_get_wm_transient_for_reply(xc,
-			        xcb_icccm_get_wm_transient_for(xc, c->win), &trans,
-			        NULL) &&
+			    g_wm_backend->get_wm_transient_for(
+			        &g_plat, c->win, &trans) &&
 			    (c->isfloating = (wintoclient(trans)) != NULL))
 				arrange(c->mon);
 			break;
-		case XCB_ATOM_WM_NORMAL_HINTS:
+		case AWM_ATOM_WM_NORMAL_HINTS:
 			c->hintsvalid = 0;
 			break;
-		case XCB_ATOM_WM_HINTS:
+		case AWM_ATOM_WM_HINTS:
 			updatewmhints(c);
 			barsdirty = 1; /* defer redraw */
 			break;
 		}
-		if (ev->atom == XCB_ATOM_WM_NAME || ev->atom == netatom[NetWMName]) {
+		if (e->property.atom == AWM_ATOM_WM_NAME ||
+		    e->property.atom == g_plat.netatom[NetWMName]) {
 			updatetitle(c);
 			if (c == c->mon->sel)
 				barsdirty = 1; /* defer redraw */
 		}
-		if (ev->atom == netatom[NetWMWindowType])
+		if (e->property.atom == g_plat.netatom[NetWMWindowType])
 			updatewindowtype(c);
 #ifdef COMPOSITOR
-		if (ev->atom == netatom[NetWMWindowOpacity]) {
-			unsigned long raw =
-			    (unsigned long) getatomprop(c, netatom[NetWMWindowOpacity]);
+		if (e->property.atom == g_plat.netatom[NetWMWindowOpacity]) {
+			unsigned long raw = (unsigned long) getatomprop(
+			    c, g_plat.netatom[NetWMWindowOpacity]);
 			compositor_set_opacity(c, raw);
 		}
-		if (ev->atom == netatom[NetWMBypassCompositor]) {
-			int hint = (int) getatomprop(c, netatom[NetWMBypassCompositor]);
+		if (e->property.atom == g_plat.netatom[NetWMBypassCompositor]) {
+			int hint =
+			    (int) getatomprop(c, g_plat.netatom[NetWMBypassCompositor]);
 			if (hint != c->bypass_compositor) {
 				c->bypass_compositor = hint;
 				compositor_bypass_window(c, hint == 1);
@@ -847,185 +764,48 @@ propertynotify(xcb_generic_event_t *e)
 }
 
 void
-resizerequest(xcb_generic_event_t *e)
+resizerequest(AwmEvent *e)
 {
-	xcb_resize_request_event_t *ev = (xcb_resize_request_event_t *) e;
-	Client                     *i;
+	Client *i;
 
-	if ((i = wintosystrayicon(ev->window))) {
-		updatesystrayicongeom(i, ev->width, ev->height);
+#ifdef BACKEND_X11
+	if ((i = wintosystrayicon(e->window))) {
+		updatesystrayicongeom(i, e->resize_request.w, e->resize_request.h);
 		resizebarwin(g_awm_selmon);
 		updatesystray();
 	}
+#else
+	(void) i;
+#endif /* BACKEND_X11 */
 }
 
 void
-unmapnotify(xcb_generic_event_t *e)
+unmapnotify(AwmEvent *e)
 {
-	Client                   *c;
-	xcb_unmap_notify_event_t *ev = (xcb_unmap_notify_event_t *) e;
+	Client *c;
 
-	if ((c = wintoclient(ev->window))) {
-		if (e->response_type & 0x80)
-			setclientstate(c, XCB_ICCCM_WM_STATE_WITHDRAWN);
+	if ((c = wintoclient(e->window))) {
+		if (e->unmap_destroy.is_send_event)
+			setclientstate(c, AWM_WM_STATE_WITHDRAWN);
 		else
 			unmanage(c, 0);
-	} else if ((c = wintosystrayicon(ev->window))) {
+#ifdef BACKEND_X11
+	} else if ((c = wintosystrayicon(e->window))) {
 		/* KLUDGE! sometimes icons occasionally unmap their windows, but do
 		 * _not_ destroy them. We map those windows back */
 		{
-			uint32_t above = XCB_STACK_MODE_ABOVE;
-			xcb_map_window(xc, c->win);
-			xcb_configure_window(
-			    xc, c->win, XCB_CONFIG_WINDOW_STACK_MODE, &above);
+			uint32_t above = AWM_STACK_MODE_ABOVE;
+			g_wm_backend->map(&g_plat, c->win);
+			g_wm_backend->configure_win(
+			    &g_plat, c->win, AWM_CONFIG_WIN_STACK_MODE, &above);
 		}
 		updatesystray();
+#endif /* BACKEND_X11 */
 	}
 }
 
 void
 updatenumlockmask(void)
 {
-	unsigned int                      i, j;
-	xcb_get_modifier_mapping_cookie_t ck = xcb_get_modifier_mapping(xc);
-	xcb_get_modifier_mapping_reply_t *mr;
-	xcb_keycode_t                    *nlcodes;
-	xcb_keycode_t                    *modcodes;
-
-	numlockmask = 0;
-	mr          = xcb_get_modifier_mapping_reply(xc, ck, NULL);
-	if (!mr)
-		return;
-	nlcodes  = xcb_key_symbols_get_keycode(keysyms, XKB_KEY_Num_Lock);
-	modcodes = xcb_get_modifier_mapping_keycodes(mr);
-	if (nlcodes) {
-		for (i = 0; i < 8; i++)
-			for (j = 0; j < mr->keycodes_per_modifier; j++) {
-				xcb_keycode_t kc = modcodes[i * mr->keycodes_per_modifier + j];
-				xcb_keycode_t *nl;
-				for (nl = nlcodes; *nl != XCB_NO_SYMBOL; nl++)
-					if (kc == *nl)
-						numlockmask |= (1u << i);
-			}
-		free(nlcodes);
-	}
-	free(mr);
-}
-
-/* Return a human-readable string for a base X11 error code (1-17).
- * Extension errors (codes > 127) are labelled generically. */
-static const char *
-xcb_error_text(uint8_t error_code)
-{
-	/* X11 core error codes — xproto.h §XCB_REQUEST … XCB_IMPLEMENTATION */
-	static const char *names[] = {
-		/* 0 */ "Success",
-		/* 1 */ "BadRequest",
-		/* 2 */ "BadValue",
-		/* 3 */ "BadWindow",
-		/* 4 */ "BadPixmap",
-		/* 5 */ "BadAtom",
-		/* 6 */ "BadCursor",
-		/* 7 */ "BadFont",
-		/* 8 */ "BadMatch",
-		/* 9 */ "BadDrawable",
-		/* 10 */ "BadAccess",
-		/* 11 */ "BadAlloc",
-		/* 12 */ "BadColor",
-		/* 13 */ "BadGC",
-		/* 14 */ "BadIDChoice",
-		/* 15 */ "BadName",
-		/* 16 */ "BadLength",
-		/* 17 */ "BadImplementation",
-	};
-	if (error_code < (sizeof names / sizeof names[0]))
-		return names[error_code];
-	return "ExtensionError";
-}
-
-/* XCB async error handler — called from x_dispatch_cb() when the event
- * response_type is 0 (error packet).  Mirrors the old Xlib xerror() logic
- * but operates entirely on xcb_generic_error_t fields.
- *
- * Return values:  0 = benign, silently ignored.
- *                 1 = unexpected; logged via awm_error but execution
- * continues.
- *
- * Unlike the old Xlib handler we do NOT call exit() on unexpected errors —
- * the async nature of XCB means some races are unavoidable and a WM must
- * survive them.  Truly fatal conditions (X server death) are caught via the
- * HUP/ERR path in xsource_dispatch(). */
-int
-xcb_error_handler(xcb_generic_error_t *e)
-{
-	uint8_t req = e->major_code;
-	uint8_t err = e->error_code;
-
-	/* Whitelist benign async errors that arise routinely in a WM:
-	 * - BadWindow:   window destroyed between our request and the reply
-	 * - SetInputFocus + BadMatch:   window became unviewable/unmapped
-	 * - PolyText8/PolyFillRectangle/PolySegment/CopyArea + BadDrawable:
-	 *     drawable destroyed while we were drawing
-	 * - ConfigureWindow + BadMatch: sibling ordering race
-	 * - GrabButton/GrabKey + BadAccess: another client owns the grab */
-	if (err == XCB_WINDOW || (req == X_SetInputFocus && err == XCB_MATCH) ||
-	    (req == X_PolyText8 && err == XCB_DRAWABLE) ||
-	    (req == X_PolyFillRectangle && err == XCB_DRAWABLE) ||
-	    (req == X_PolySegment && err == XCB_DRAWABLE) ||
-	    (req == X_ConfigureWindow && err == XCB_MATCH) ||
-	    (req == X_GrabButton && err == XCB_ACCESS) ||
-	    (req == X_GrabKey && err == XCB_ACCESS) ||
-	    (req == X_CopyArea && err == XCB_DRAWABLE))
-		return 0;
-#ifdef COMPOSITOR
-	/* Transient XRender errors (BadPicture, BadPictFormat) arise when a GL
-	 * window exits while a compositor repaint is in flight. */
-	{
-		int render_req, render_err;
-		compositor_xrender_errors(&render_req, &render_err);
-		if (render_req > 0 && req == (uint8_t) render_req &&
-		    (err == (uint8_t) render_err             /* BadPicture    */
-		        || err == (uint8_t) (render_err + 1) /* BadPictFormat */
-		        || err == XCB_DRAWABLE || err == XCB_PIXMAP))
-			return 0;
-	}
-	/* Transient XDamage errors (BadDamage) when a window is destroyed
-	 * while we call xcb_damage_destroy on its damage handle.
-	 * BadIDChoice on XDamage Subtract arises when a stale DAMAGE_NOTIFY
-	 * event fires after comp_free_win() already destroyed the damage
-	 * object — the event was queued before the destroy, so we still try
-	 * to ack it and get an async BadIDChoice.  Both are benign. */
-	{
-		int damage_req, damage_err;
-		compositor_damage_errors(&damage_req, &damage_err);
-		if (damage_err > 0 && err == (uint8_t) damage_err)
-			return 0;
-		if (damage_req > 0 && req == (uint8_t) damage_req &&
-		    err == XCB_ID_CHOICE)
-			return 0;
-	}
-	/* Transient X Present errors (BadIDChoice) arise when a stale
-	 * PresentCompleteNotify or similar event fires after comp_free_win()
-	 * already destroyed the Present event subscription (EID).  The X
-	 * server sends BadIDChoice on the next xcb_present_select_input
-	 * referencing that EID.  Benign — ignore. */
-	{
-		int present_req;
-		compositor_present_errors(&present_req);
-		if (present_req > 0 && req == (uint8_t) present_req &&
-		    err == XCB_ID_CHOICE)
-			return 0;
-	}
-	/* GLX errors are stubs — compositor_glx_errors always returns -1 */
-	{
-		int glx_req, glx_err;
-		compositor_glx_errors(&glx_req, &glx_err);
-		(void) glx_req;
-		(void) glx_err;
-	}
-#endif
-	awm_error("X11 async error: %s (major=%d minor=%d error=%d resource=0x%x)",
-	    xcb_error_text(err), (int) req, (int) e->minor_code, (int) err,
-	    (unsigned) e->resource_id);
-	return 1;
+	g_wm_backend->update_numlock_mask(&g_plat);
 }

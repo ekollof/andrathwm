@@ -6,9 +6,11 @@
 
 #include "x11_constants.h"
 #include <xkbcommon/xkbcommon-keysyms.h>
+#ifdef BACKEND_X11
 #include <xcb/randr.h>
 #include <xcb/xcb_icccm.h>
 #include <xcb/xcb_keysyms.h>
+#endif /* BACKEND_X11 */
 #include <cairo/cairo.h>
 #include <errno.h>
 #include <glib.h>
@@ -24,7 +26,9 @@
 #include <unistd.h>
 #ifdef XINERAMA
 /* <X11/extensions/Xinerama.h> removed — xcb-xinerama used exclusively */
+#ifdef BACKEND_X11
 #include <xcb/xinerama.h>
+#endif /* BACKEND_X11 */
 #endif /* XINERAMA */
 #ifdef XRANDR
 /* <X11/extensions/Xrandr.h> removed — XCB randr used exclusively */
@@ -37,34 +41,36 @@
 #include "sni.h"
 #endif
 
-#include "drw.h"
+#include "render.h"
 #include "icon.h"
 #include "log.h"
 #include "util.h"
 
 /* macros */
 #define BUTTONMASK \
-	(XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE)
-#define CLEANMASK(mask)                                               \
-	(mask & ~(numlockmask | XCB_MOD_MASK_LOCK) &                      \
-	    (XCB_MOD_MASK_SHIFT | XCB_MOD_MASK_CONTROL | XCB_MOD_MASK_1 | \
-	        XCB_MOD_MASK_2 | XCB_MOD_MASK_3 | XCB_MOD_MASK_4 |        \
-	        XCB_MOD_MASK_5))
+	(AWM_EVENT_MASK_BUTTON_PRESS | AWM_EVENT_MASK_BUTTON_RELEASE)
+#define CLEANMASK(mask)                                             \
+	(mask & ~(g_plat.numlockmask | WM_MOD_CAPS) &                   \
+	    (WM_MOD_SHIFT | WM_MOD_CTRL | WM_MOD_ALT | WM_MOD_NUMLOCK | \
+	        WM_MOD_MOD3 | WM_MOD_LOGO | WM_MOD_MOD5))
 #define INTERSECT(x, y, w, h, m)                                     \
 	(MAX(0, MIN((x) + (w), (m)->mx + (m)->mw) - MAX((x), (m)->mx)) * \
 	    MAX(0, MIN((y) + (h), (m)->my + (m)->mh) - MAX((y), (m)->my)))
 #define ISVISIBLE(C, M) ((C->tags & M->tagset[M->seltags]))
 #define LENGTH(X) (sizeof X / sizeof X[0])
-#define MOUSEMASK (BUTTONMASK | XCB_EVENT_MASK_POINTER_MOTION)
+#define MOUSEMASK (BUTTONMASK | AWM_EVENT_MASK_POINTER_MOTION)
 #define WIDTH(X) ((X)->w + 2 * (X)->bw)
 #define HEIGHT(X) ((X)->h + 2 * (X)->bw)
 #define TAGMASK ((1 << LENGTH(tags)) - 1)
 #define TAGSLENGTH (LENGTH(tags))
-#define TEXTW(X) (drw_fontset_getwidth(drw, (X)) + lrpad)
+#define TEXTW(X) (g_render_backend->fontset_getwidth(drw, (X)) + g_plat.lrpad)
 
-/* Flush the X request buffer without a round-trip.
- * Prefer this over XSync(dpy, False) wherever error-draining is not needed. */
-#define xflush() xcb_flush(xc)
+/* 1 when the compositor is compiled in, 0 otherwise. */
+#ifdef COMPOSITOR
+#define COMPOSITOR_ACTIVE 1
+#else
+#define COMPOSITOR_ACTIVE 0
+#endif
 
 /* Large enough for the fully assembled status2d string, including per-core
  * CPU vbar escapes (up to 64 cores × ~44 bytes each) plus all other widgets.
@@ -132,6 +138,8 @@ enum {
 	WMTakeFocus,
 	WMLast
 }; /* default atoms */
+
+#include "platform.h"
 enum {
 	ClkTagBar,
 	ClkLtSymbol,
@@ -186,7 +194,7 @@ struct Client {
 	Client         *next;
 	Client         *snext;
 	Monitor        *mon;
-	xcb_window_t    win;
+	WinId           win;
 	struct CompWin *cw; /* compositor back-pointer; NULL when untracked */
 };
 
@@ -245,7 +253,7 @@ struct Monitor {
 	int           showbar;
 	int           topbar;
 	Client       *sel;
-	xcb_window_t  barwin;
+	WinId         barwin;
 	const Layout *lt[2];
 	Pertag        pertag; /* inline — no heap allocation */
 };
@@ -264,55 +272,36 @@ typedef struct {
 
 typedef struct Systray Systray;
 struct Systray {
-	xcb_window_t   win;
-	Client        *icons;
-	xcb_visualid_t visual_id; /* 32-bit ARGB visual XID (0 = default) */
-	xcb_colormap_t colormap;  /* colormap matching visual_id */
+	WinId      win;
+	Client    *icons;
+	WmVisualId visual_id; /* 32-bit ARGB visual XID (0 = default) */
+	WmColormap colormap;  /* colormap matching visual_id */
 };
 
 /* extern globals — defined in awm.c */
-extern xcb_connection_t *xc;
-extern xcb_window_t      root, wmcheckwin;
-extern int               screen;
-extern int               sw, sh;
-extern int               bh;
-extern int               lrpad;
-extern int               awm_tagslength; /* = TAGSLENGTH; set in setup() */
-extern double            ui_dpi;   /* resolved screen DPI (96.0 default) */
-extern double            ui_scale; /* ui_dpi / 96.0 */
-extern Drw              *drw;
-extern Clr             **scheme;
-extern Cur              *cursor[CurLast];
-extern Systray          *systray;
-extern xcb_atom_t        wmatom[WMLast], netatom[NetLast], xatom[XLast];
-extern xcb_atom_t        utf8string_atom;
-extern char              stext[STATUS_TEXT_LEN];
-extern int               restart;
-extern int               barsdirty;
-extern int launcher_visible; /* 1 while launcher window is open */
-extern xcb_window_t
+extern int         awm_tagslength; /* = TAGSLENGTH; set in setup() */
+extern AwmSurface *drw;
+extern Clr       **scheme;
+extern Cur        *cursor[CurLast];
+extern Systray    *systray;
+extern char        stext[STATUS_TEXT_LEN];
+extern int         restart;
+extern int         barsdirty;
+extern int         launcher_visible; /* 1 while launcher window is open */
+extern WinId
     launcher_xwin; /* X window ID of the launcher (from LAUNCHER_READY) */
-extern unsigned int numlockmask;
-extern xcb_timestamp_t
+extern WmTimestamp
     last_event_time; /* timestamp of the most recent user event */
-extern xcb_key_symbols_t *keysyms;
 /* config-derived globals referenced by dbus.c / icon.c */
 extern const unsigned int sniconsize;
 extern const unsigned int iconcachesize;
 extern const unsigned int iconcachemaxentries;
 extern const unsigned int dbustimeout;
-/* DPI-scaled runtime pixel constants — set in setup() after resolve_dpi() */
-extern unsigned int ui_borderpx; /* borderpx * ui_scale */
-extern unsigned int ui_snap;     /* snap     * ui_scale */
-extern unsigned int ui_iconsize; /* iconsize * ui_scale */
-extern unsigned int ui_gappx;    /* gappx[0] * ui_scale */
-#ifdef XRANDR
-extern int randrbase, rrerrbase;
-#endif
-extern void (*handler[LASTEvent])(xcb_generic_event_t *);
+extern void (*handler[19])(AwmEvent *);
 
 /* Return the root_visual of screen number scr_num from an XCB connection.
  * Replaces XVisualIDFromVisual(DefaultVisual(dpy, screen)) everywhere. */
+#ifdef BACKEND_X11
 static inline xcb_visualid_t
 xcb_screen_root_visual(xcb_connection_t *xc, int scr_num)
 {
@@ -332,6 +321,7 @@ xcb_screen_root_depth(xcb_connection_t *xc, int scr_num)
 		xcb_screen_next(&it);
 	return it.data->root_depth;
 }
+#endif /* BACKEND_X11 */
 
 /* core WM functions (defined in awm.c) */
 void quit(const Arg *arg);
