@@ -148,7 +148,7 @@ cleanup(void)
 	while (g_awm.n_monitors)
 		cleanupmon(&g_awm.monitors[0]);
 
-	if (showsystray) {
+	if (showsystray && systray) {
 		Client *ic = systray->icons;
 		while (ic) {
 			Client *next = ic->next;
@@ -370,7 +370,6 @@ ui_send_shm(UiMsgType type, const void *base, size_t shm_size)
 	}
 	memcpy(mapped, base, shm_size);
 	munmap(mapped, shm_size);
-	mapped = MAP_FAILED;
 
 	/* Build SCM_RIGHTS message */
 	{
@@ -1098,6 +1097,8 @@ scan(void)
 		if (!g_wm_backend->get_window_attributes(
 		        &g_plat, wins[i], &override, &map_state))
 			continue;
+		if (override)
+			continue; /* mirror first pass: never manage OR windows */
 		WinId trans = g_wm_backend->get_wm_transient_for(&g_plat, wins[i]);
 		if (trans != WIN_NONE &&
 		    (map_state == AWM_MAP_STATE_VIEWABLE ||

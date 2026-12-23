@@ -660,7 +660,6 @@ render_draw_statusd(AwmSurface *s, int x, int y, unsigned int w,
 			}
 			g_object_unref(layout);
 
-			cx += tw + g_plat.lrpad / 2;
 			consumed += tw + g_plat.lrpad / 2;
 		}
 	}

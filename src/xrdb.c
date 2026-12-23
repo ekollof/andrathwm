@@ -1,6 +1,7 @@
 /* AndrathWM - Xresources integration
  * See LICENSE file for copyright and license details. */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -45,12 +46,14 @@ xrdb_lookup_double(const char *resm, const char *key, double *out)
 		while (col < eol && *col != ':')
 			col++;
 
-		if (col < eol && col[1] == '\t') {
+		if (col < eol) {
 			if ((size_t) (col - p) >= klen) {
 				const char *kstart = col - klen;
 				if (kstart == p || kstart[-1] == '*' || kstart[-1] == '.') {
 					if (strncmp(kstart, key, klen) == 0) {
-						const char *v = col + 2; /* skip ":\t" */
+						const char *v = col + 1; /* skip ':' + blanks */
+						while (v < eol && (*v == ' ' || *v == '\t'))
+							v++;
 						char        tmp[32];
 						size_t      vlen;
 						char       *end;
@@ -64,7 +67,10 @@ xrdb_lookup_double(const char *resm, const char *key, double *out)
 						tmp[vlen] = '\0';
 
 						d = strtod(tmp, &end);
-						if (end == tmp || d <= 0.0)
+						while (*end == ' ' || *end == '\t' || *end == '\r')
+							end++;
+						if (end == tmp || !isfinite(d) || d <= 0.0 ||
+						    d > 10000.0 || *end != '\0')
 							goto next_d;
 						*out = d;
 						return 0;
@@ -116,8 +122,7 @@ xrdb_lookup(const char *resm, const char *key, char *dest)
 			col++;
 
 		if (col < eol) {
-			/* col points at ':'; check that it is followed by '\t' */
-			if (col[1] == '\t') {
+			/* col points at ':'; value follows after optional blanks */
 				/* check that the key ends exactly at col */
 				if ((size_t) (col - p) >= klen) {
 					const char *kstart = col - klen;
@@ -125,7 +130,9 @@ xrdb_lookup(const char *resm, const char *key, char *dest)
 					if (kstart == p || kstart[-1] == '*' ||
 					    kstart[-1] == '.') {
 						if (strncmp(kstart, key, klen) == 0) {
-							const char *v = col + 2; /* skip ":\t" */
+							const char *v = col + 1; /* skip ':' + blanks */
+							while (v < eol && (*v == ' ' || *v == '\t'))
+								v++;
 							/* validate #RRGGBB (need at least 7 chars before
 							 * eol) */
 							if (v + 7 <= eol && v[0] == '#') {
@@ -147,7 +154,6 @@ xrdb_lookup(const char *resm, const char *key, char *dest)
 						}
 					}
 				}
-			}
 		}
 	next:
 		p = (*eol == '\n') ? eol + 1 : eol;
@@ -202,8 +208,10 @@ xrdb(const Arg *arg)
 	int i;
 
 	loadxrdb();
-	for (i = 0; i < LENGTH(colors); i++)
+	for (i = 0; i < LENGTH(colors); i++) {
+		free(scheme[i]); /* avoid leaking previous scheme on reload */
 		scheme[i] = g_render_backend->scm_create(drw, colors[i], 3);
+	}
 #ifdef BACKEND_X11
 	updatesystrayiconcolors();
 #endif

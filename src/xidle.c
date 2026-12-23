@@ -39,13 +39,14 @@ main(int argc, char *argv[])
 	xcb_screensaver_query_info_cookie_t ck;
 	xcb_screensaver_query_info_reply_t *info;
 	int                                 human_readable = 0;
+	int                                 scrnum           = 0;
 
 	/* Parse arguments */
 	if (argc > 1 && strcmp(argv[1], "-h") == 0) {
 		human_readable = 1;
 	}
 
-	xc = xcb_connect(NULL, NULL);
+	xc = xcb_connect(NULL, &scrnum);
 	if (xcb_connection_has_error(xc)) {
 		fprintf(stderr, "xidle: cannot open display\n");
 		xcb_disconnect(xc);
@@ -60,7 +61,13 @@ main(int argc, char *argv[])
 		return 1;
 	}
 
-	screen = xcb_setup_roots_iterator(xcb_get_setup(xc)).data;
+	{
+		xcb_screen_iterator_t it =
+		    xcb_setup_roots_iterator(xcb_get_setup(xc));
+		for (int i = 0; i < scrnum; i++)
+			xcb_screen_next(&it);
+		screen = it.data;
+	}
 
 	ck   = xcb_screensaver_query_info(xc, screen->root);
 	info = xcb_screensaver_query_info_reply(xc, ck, NULL);

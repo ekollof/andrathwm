@@ -39,7 +39,7 @@ buttonpress(AwmEvent *e)
 #ifdef BACKEND_X11
 		stw = (int) getsystraywidth();
 #endif
-		i = x = 0;
+		x = 0; /* i is (re)set by the tag loop below */
 		/* Calculate x position after tags (accounting for hidden empty tags)
 		 */
 		unsigned int occ = 0;
@@ -280,7 +280,7 @@ configurenotify(AwmEvent *e)
 			FOR_EACH_MON(m)
 			{
 				for (c = g_awm.clients_head; c; c = c->next)
-					if (c->isfullscreen) {
+					if (c->isfullscreen && c->mon == m) {
 						/* Move window to fill new monitor geometry without
 						 * touching old{x,y,w,h} so unfullscreen restores
 						 * the correct pre-fullscreen position. */
@@ -331,7 +331,7 @@ configurerequest(AwmEvent *e)
 		if (e->configure_req.value_mask & AWM_CONFIG_WIN_BORDER_WIDTH)
 			c->bw = e->configure_req.bw;
 		else if (c->isfloating ||
-		    !g_awm_selmon->lt[g_awm_selmon->sellt]->arrange) {
+		    !c->mon->lt[c->mon->sellt]->arrange) {
 			m = c->mon;
 			if (!c->issteam) {
 				if (e->configure_req.value_mask & AWM_CONFIG_WIN_X) {
@@ -611,10 +611,13 @@ fake_signal(void)
 			memcpy(str_signum, &fsignal[len_indicator], siglen);
 			str_signum[siglen] = '\0';
 
-			/* Convert string value into manageable integer */
+			/* Convert string value into manageable integer; stop
+			 * accumulating past 4 digits so a long digit string in the
+			 * root name (settable by any client) cannot overflow int
+			 * and wrap onto a configured signal number. */
 			for (i = signum = 0; i < (int) strlen(str_signum); i++) {
 				v = str_signum[i] - '0';
-				if (v >= 0 && v <= 9) {
+				if (v >= 0 && v <= 9 && signum <= 999) {
 					signum = signum * 10 + v;
 				}
 			}

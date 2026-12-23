@@ -9,6 +9,7 @@
 #include "events.h"
 #include "monitor.h"
 #include "spawn.h"
+#include "switcher.h"
 #include "systray.h"
 #include "wmstate.h"
 #include "wm_properties.h"
@@ -59,11 +60,19 @@ applyrules(Client *c)
 			c->scratchkey = r->scratchkey;
 			if (r->opacity > 0.0)
 				c->opacity = r->opacity;
-			FOR_EACH_MON(m)
-			if (m->tagset[m->seltags] & c->tags)
-				break;
-			if (m)
-				c->mon = m;
+			{
+				int found = 0;
+				FOR_EACH_MON(m)
+				if (m->tagset[m->seltags] & c->tags) {
+					found = 1;
+					break;
+				}
+				/* Without a match keep the selmon preset from
+				 * manage(): FOR_EACH_MON leaves m at the last
+				 * monitor, so testing m would misassign. */
+				if (found)
+					c->mon = m;
+			}
 		}
 	}
 
@@ -125,8 +134,8 @@ applysizehints(Client *c, int *x, int *y, int *w, int *h, int interact)
 		if (c->mina > 0 && c->maxa > 0) {
 			if (c->maxa < (float) *w / *h)
 				*w = *h * c->maxa + 0.5;
-			else if (c->mina < (float) *h / *w)
-				*h = *w * c->mina + 0.5;
+			else if (c->mina > (float) *w / *h)
+				*h = *w / c->mina + 0.5;
 		}
 		if (baseismin) {
 			*w -= c->basew;
@@ -441,7 +450,10 @@ getwmicon(xcb_window_t w, int size)
 			unsigned long icon_w = data[0];
 			unsigned long icon_h = data[1];
 
-			if ((unsigned long) nitems >= 2 + icon_w * icon_h) {
+			if (icon_w >= 1 && icon_h >= 1 && icon_w <= 65536 &&
+			    icon_h <= 65536 &&
+			    (uint64_t) icon_w * (uint64_t) icon_h <=
+			        (uint64_t) nitems - 2) {
 				cairo_surface_t *src;
 				cairo_t         *cr;
 				unsigned char   *argb_data;
@@ -453,6 +465,10 @@ getwmicon(xcb_window_t w, int size)
 
 				stride =
 				    cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, icon_w);
+				if (stride <= 0) {
+					free(data);
+					return NULL;
+				}
 				argb_data = calloc(icon_h, stride);
 				if (!argb_data) {
 					free(data);
@@ -484,14 +500,17 @@ getwmicon(xcb_window_t w, int size)
 					}
 				}
 
-				awm_debug("first 4 pixels (BGRA): [%02x%02x%02x%02x] "
-				          "[%02x%02x%02x%02x] "
-				          "[%02x%02x%02x%02x] [%02x%02x%02x%02x]",
-				    argb_data[3], argb_data[2], argb_data[1], argb_data[0],
-				    argb_data[7], argb_data[6], argb_data[5], argb_data[4],
-				    argb_data[11], argb_data[10], argb_data[9], argb_data[8],
-				    argb_data[15], argb_data[14], argb_data[13],
-				    argb_data[12]);
+				/* Guard: tiny icons (e.g. 1x1) allocate < 16 bytes */
+				if (icon_h * (unsigned long) stride >= 16)
+					awm_debug("first 4 pixels (BGRA): [%02x%02x%02x%02x] "
+					          "[%02x%02x%02x%02x] "
+					          "[%02x%02x%02x%02x] [%02x%02x%02x%02x]",
+					    argb_data[3], argb_data[2], argb_data[1],
+					    argb_data[0], argb_data[7], argb_data[6],
+					    argb_data[5], argb_data[4], argb_data[11],
+					    argb_data[10], argb_data[9], argb_data[8],
+					    argb_data[15], argb_data[14], argb_data[13],
+					    argb_data[12]);
 
 				src = cairo_image_surface_create_for_data(
 				    argb_data, CAIRO_FORMAT_ARGB32, icon_w, icon_h, stride);
@@ -1114,12 +1133,18 @@ setgaps(const Arg *arg)
 		else
 			g_awm_selmon->pertag.gappx[0] = g_plat.ui_gappx;
 		break;
-	default:
-		if (g_awm_selmon->pertag.gappx[g_awm_selmon->pertag.curtag] + arg->i <
-		    0)
-			g_awm_selmon->pertag.gappx[g_awm_selmon->pertag.curtag] = 0;
-		else
-			g_awm_selmon->pertag.gappx[g_awm_selmon->pertag.curtag] += arg->i;
+	default: {
+		/* gappx is unsigned: compute in signed space and clamp, otherwise
+		 * decrementing at 0 wraps to ~4 billion px. */
+		int64_t gap = (int64_t) g_awm_selmon->pertag.gappx[g_awm_selmon->pertag.curtag] +
+		    arg->i;
+		if (gap < 0)
+			gap = 0;
+		else if (gap > 10000)
+			gap = 10000;
+		g_awm_selmon->pertag.gappx[g_awm_selmon->pertag.curtag] =
+		    (unsigned int) gap;
+	}
 	}
 	arrange(g_awm_selmon);
 }
@@ -1406,8 +1431,12 @@ toggleview(const Arg *arg)
 			    m->pertag.ltidxs[(m->pertag.curtag) * 2 + (m->sellt)];
 			m->lt[m->sellt ^ 1] =
 			    m->pertag.ltidxs[(m->pertag.curtag) * 2 + (m->sellt ^ 1)];
-			if (m->showbar != m->pertag.showbars[m->pertag.curtag])
-				togglebar(NULL);
+			/* togglebar() acts on selmon; set m's bar state directly */
+			if (m->showbar != m->pertag.showbars[m->pertag.curtag]) {
+				m->showbar = m->pertag.showbars[m->pertag.curtag];
+				updatebarpos(m);
+				resizebarwin(m);
+			}
 
 			/* Update g_awm_selmon's tagset before calling attachclients on
 			 * either monitor.  If we called attachclients(m) first,
@@ -1458,7 +1487,9 @@ toggleview(const Arg *arg)
 			g_awm_selmon->pertag.curtag  = 0;
 		}
 
-		if (!(newtagset & 1 << (g_awm_selmon->pertag.curtag - 1))) {
+		/* curtag == 0 means "all tags": skip the bit test (1 << (0-1) is UB) */
+		if (g_awm_selmon->pertag.curtag > 0 &&
+		    !(newtagset & 1 << (g_awm_selmon->pertag.curtag - 1))) {
 			g_awm_selmon->pertag.prevtag = g_awm_selmon->pertag.curtag;
 			for (i = 0; !(newtagset & 1 << i); i++)
 				;
@@ -1515,6 +1546,7 @@ unmanage(Client *c, int destroyed)
 {
 	Monitor *m = c->mon;
 
+	switcher_client_removed(c); /* invalidate cached Client* before free */
 	detach(c);
 	detachstack(c);
 	if (!destroyed) {
@@ -1586,8 +1618,9 @@ updatesizehints(Client *c)
 	} else
 		c->minw = c->minh = 0;
 	if (size.flags & AWM_SIZE_P_ASPECT) {
-		c->mina =
-		    (size.min_aspect > 0.0) ? (float) (1.0 / size.min_aspect) : 0.0f;
+		/* min_aspect/max_aspect are w/h ratios (num/den); store both
+		 * directly — applysizehints clamps w/h against mina/maxa. */
+		c->mina = (size.min_aspect > 0.0) ? (float) size.min_aspect : 0.0f;
 		c->maxa = (float) size.max_aspect;
 	} else
 		c->maxa = c->mina = 0.0;
@@ -1717,8 +1750,12 @@ view(const Arg *arg)
 		    m->pertag.ltidxs[(m->pertag.curtag) * 2 + (m->sellt)];
 		m->lt[m->sellt ^ 1] =
 		    m->pertag.ltidxs[(m->pertag.curtag) * 2 + (m->sellt ^ 1)];
-		if (m->showbar != m->pertag.showbars[m->pertag.curtag])
-			togglebar(NULL);
+		/* togglebar() acts on selmon; set m's bar state directly */
+		if (m->showbar != m->pertag.showbars[m->pertag.curtag]) {
+			m->showbar = m->pertag.showbars[m->pertag.curtag];
+			updatebarpos(m);
+			resizebarwin(m);
+		}
 
 		/* Set g_awm_selmon's tagset before calling attachclients on
 		 * either monitor — same ordering fix as in toggleview(). */
@@ -1846,6 +1883,9 @@ void
 movestack(const Arg *arg)
 {
 	Client *c = NULL, *p = NULL, *pc = NULL, *i;
+
+	if (!g_awm_selmon->sel)
+		return; /* no focused client (e.g. empty tag): sel->next would deref NULL */
 
 	if (arg->i > 0) {
 		/* find the client after g_awm_selmon->sel */

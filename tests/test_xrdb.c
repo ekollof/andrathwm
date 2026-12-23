@@ -17,7 +17,7 @@
 /* Pull in all type definitions first (awm.h + wmstate.h) */
 #include "../src/awm.h"
 #include "../src/wmstate.h"
-#include "../src/drw.h"
+#include "../src/render.h" /* drw.h renamed by backend-abstraction */
 #include "../src/systray.h"
 #include "../src/monitor.h"
 #include "../src/client.h"
@@ -35,9 +35,9 @@ char            stext[STATUS_TEXT_LEN];
 int             restart          = 0;
 int             barsdirty        = 0;
 int             launcher_visible = 0;
-xcb_window_t    launcher_xwin    = 0;
-xcb_timestamp_t last_event_time  = 0;
-void (*handler[LASTEvent])(xcb_generic_event_t *);
+WinId           launcher_xwin    = 0;
+WmTimestamp     last_event_time  = 0;
+void (*handler[19])(AwmEvent *);
 
 /* Platform context — zero-initialised; tests do not open an X connection. */
 PlatformCtx g_plat = {
@@ -65,14 +65,10 @@ AWMState g_awm;
  * Signatures must match the declarations in the included headers.
  * ---------------------------------------------------------------------- */
 
-Clr *
-drw_scm_create(Drw *d, char *clrnames[], size_t clrcount)
-{
-	(void) d;
-	(void) clrnames;
-	(void) clrcount;
-	return NULL;
-}
+/* xrdb() recreates schemes via the render backend vtable; tests only
+ * exercise the static lookups, so NULL backends are never dereferenced. */
+RenderBackend *g_render_backend = NULL;
+WmBackend     *g_wm_backend     = NULL;
 
 void
 updatesystrayiconcolors(void)
@@ -240,15 +236,16 @@ lookup_value_too_short(void)
 }
 
 TEST
-lookup_missing_tab(void)
+lookup_colon_space(void)
 {
-	/* ': ' instead of ':\t' — must not match */
+	/* ': ' separator (valid Xrm, common in hand-written .Xresources)
+	 * must match, not only ':\t' as emitted by xrdb(1). */
 	const char *lines[] = { "*.color0: #aabbcc" };
 	char       *resm    = make_resm(lines, 1);
 	char        dest[8] = "initial";
 
 	xrdb_lookup(resm, "color0", dest);
-	ASSERT_STR_EQ("initial", dest);
+	ASSERT_STR_EQ("#aabbcc", dest);
 	free(resm);
 	PASS();
 }
@@ -401,7 +398,7 @@ SUITE(suite_xrdb_lookup)
 	RUN_TEST(lookup_second_line);
 	RUN_TEST(lookup_invalid_hex_char);
 	RUN_TEST(lookup_value_too_short);
-	RUN_TEST(lookup_missing_tab);
+	RUN_TEST(lookup_colon_space);
 	RUN_TEST(lookup_null_resm);
 	RUN_TEST(lookup_accepts_uppercase_hex);
 	RUN_TEST(lookup_accepts_lowercase_hex);

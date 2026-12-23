@@ -107,7 +107,7 @@ battery_state(const char *bat)
 	};
 	size_t i;
 	char   path[PATH_MAX];
-	char   state[12];
+	char   state[13]; /* %12[...] writes up to 12 chars + NUL ("Not charging") */
 
 	if (status_esnprintf(path, sizeof(path), POWER_SUPPLY_STATUS, bat) < 0)
 		return NULL;
@@ -124,10 +124,10 @@ battery_state(const char *bat)
 const char *
 battery_remaining(const char *bat)
 {
-	uintmax_t charge_now, current_now, m, h;
+	uintmax_t charge_now = 0, current_now = 0, m, h;
 	double    timeleft;
 	char      path[PATH_MAX];
-	char      state[12];
+	char      state[13]; /* %12[...] writes up to 12 chars + NUL ("Not charging") */
 
 	if (status_esnprintf(path, sizeof(path), POWER_SUPPLY_STATUS, bat) < 0)
 		return NULL;
@@ -136,13 +136,13 @@ battery_remaining(const char *bat)
 
 	if (!pick(bat, POWER_SUPPLY_CHARGE, POWER_SUPPLY_ENERGY, path,
 	        sizeof(path)) ||
-	    status_pscanf(path, "%ju", &charge_now) < 0)
+	    status_pscanf(path, "%ju", &charge_now) != 1)
 		return NULL;
 
 	if (!strcmp(state, "Discharging")) {
 		if (!pick(bat, POWER_SUPPLY_CURRENT, POWER_SUPPLY_POWER, path,
 		        sizeof(path)) ||
-		    status_pscanf(path, "%ju", &current_now) < 0)
+		    status_pscanf(path, "%ju", &current_now) != 1)
 			return NULL;
 
 		if (current_now == 0)
@@ -589,17 +589,17 @@ const char *
 load_avg(const char *unused)
 {
 	double avgs[3];
-	int    whole, frac;
+	int    tenths;
 
 	if (getloadavg(avgs, 3) < 0) {
 		status_warn("getloadavg failed");
 		return NULL;
 	}
 
-	/* Use integer arithmetic to avoid locale-specific decimal separator */
-	whole = (int) avgs[0];
-	frac  = (int) ((avgs[0] - whole) * 10 + 0.05);
-	return status_bprintf("%d.%d", whole, frac);
+	/* Round to total tenths first so 1.999 prints "2.0", not "1.10";
+	 * integer arithmetic avoids locale-specific decimal separator */
+	tenths = (int) (avgs[0] * 10 + 0.05);
+	return status_bprintf("%d.%d", tenths / 10, tenths % 10);
 }
 
 #if defined(__linux__)

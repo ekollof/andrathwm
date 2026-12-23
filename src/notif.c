@@ -674,6 +674,18 @@ notif_image_data_to_surface(DBusMessageIter *iter_v)
 	if (!src_data || src_len <= 0 || w <= 0 || h <= 0 || bps != 8)
 		return NULL;
 
+	/* Sender-controlled geometry: validate channels/rowstride against the
+	 * actual payload before indexing src_data (row * rowstride). */
+	if ((channels != 3 && channels != 4) || w > 4096 || h > 4096 ||
+	    rowstride < 0)
+		return NULL;
+	{
+		size_t need_last = (size_t) w * (size_t) channels;
+		size_t total = (size_t) (h - 1) * (size_t) rowstride + need_last;
+		if ((size_t) rowstride < need_last || total > (size_t) src_len)
+			return NULL;
+	}
+
 	cairo_surface_t *surf =
 	    cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
 	if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
@@ -795,7 +807,14 @@ handle_notify(DBusConnection *conn, DBusMessage *msg)
 					}
 				} else if (strcmp(key, "image-data") == 0 ||
 				    strcmp(key, "icon_data") == 0) {
-					img_surf = notif_image_data_to_surface(&viter);
+					cairo_surface_t *s =
+					    notif_image_data_to_surface(&viter);
+					if (s) {
+						/* duplicate hint: don't leak the old surface */
+						if (img_surf)
+							cairo_surface_destroy(img_surf);
+						img_surf = s;
+					}
 				}
 			}
 			dbus_message_iter_next(&hints_iter);
