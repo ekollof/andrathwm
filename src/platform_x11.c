@@ -1123,6 +1123,15 @@ x11_poll_event(PlatformCtx *p)
 
 	if (!xe)
 		return NULL;
+#ifdef COMPOSITOR
+	/* Master parity: awm.c dispatch fed every raw event to the compositor
+	 * before the handler table.  GE_GENERIC events (XDamage/Present) have
+	 * no AwmEvent translation, and Configure/DestroyNotify now also reach
+	 * the compositor here — without this the compositor never sees damage
+	 * or PresentCompleteNotify and vblank_armed can stick after drags. */
+	if (xe->response_type != 0)
+		compositor_handle_event(xe);
+#endif
 	ev = malloc(sizeof *ev);
 	if (!ev) {
 		free(xe);
@@ -1150,6 +1159,12 @@ x11_next_event(PlatformCtx *p)
 
 	if (!xe)
 		return NULL;
+#ifdef COMPOSITOR
+	/* See x11_poll_event(): compositor consumes raw events (incl.
+	 * GE_GENERIC PresentCompleteNotify) before translation. */
+	if (xe->response_type != 0)
+		compositor_handle_event(xe);
+#endif
 	ev = malloc(sizeof *ev);
 	if (!ev) {
 		free(xe);

@@ -801,7 +801,14 @@ movemouse(const Arg *arg)
 		return;
 	if (c->isfullscreen)
 		return;
-	restack(g_awm_selmon);
+	/* Only restack now if the window is already floating or there is no
+	 * tiling layout.  If the window is tiled, restack() would bury it
+	 * below the bar before togglefloating() has run on the first
+	 * MOTION_NOTIFY — causing a visible dive.  The restack triggered by
+	 * togglefloating() → arrange() handles the tiled→floating transition
+	 * correctly. */
+	if (c->isfloating || !g_awm_selmon->lt[g_awm_selmon->sellt]->arrange)
+		restack(g_awm_selmon);
 	ocx = c->x;
 	ocy = c->y;
 	{
@@ -822,6 +829,11 @@ movemouse(const Arg *arg)
 				free(xe);
 				break;
 			}
+			/* Compositor consumption (incl. GE PresentCompleteNotify
+			 * clearing vblank_armed) happens inside the backend's
+			 * next_event(), which forwards every raw XCB event to
+			 * compositor_handle_event() before translation — the
+			 * branch equivalent of master's pre-switch forwarding. */
 			switch (xe->type) {
 			case AWM_EV_CONFIGURE_REQUEST:
 			case AWM_EV_EXPOSE:
@@ -962,7 +974,10 @@ resizemouse(const Arg *arg)
 		return;
 	if (c->isfullscreen)
 		return;
-	restack(g_awm_selmon);
+	/* Same guard as movemouse: skip restack for tiled windows so the
+	 * window is not buried before togglefloating() runs on first motion. */
+	if (c->isfloating || !g_awm_selmon->lt[g_awm_selmon->sellt]->arrange)
+		restack(g_awm_selmon);
 	ocx = c->x;
 	ocy = c->y;
 	{
@@ -981,6 +996,11 @@ resizemouse(const Arg *arg)
 				free(xe);
 				break;
 			}
+			/* Compositor consumption (incl. GE PresentCompleteNotify
+			 * clearing vblank_armed) happens inside the backend's
+			 * next_event(), which forwards every raw XCB event to
+			 * compositor_handle_event() before translation — the
+			 * branch equivalent of master's pre-switch forwarding. */
 			switch (xe->type) {
 			case AWM_EV_CONFIGURE_REQUEST:
 			case AWM_EV_EXPOSE:
@@ -1032,6 +1052,8 @@ resizemouse(const Arg *arg)
 	/* Discard stale EnterNotify events accumulated during the grab so
 	 * we don't spuriously change focus after a resize.  Non-EnterNotify
 	 * events are dispatched through the normal handler. */
+	/* poll_event() forwards raw events to the compositor first (see
+	 * movemouse), so PresentCompleteNotify clears vblank_armed here too. */
 	g_wm_backend->flush(&g_plat);
 	while ((xe = g_wm_backend->poll_event(&g_plat))) {
 		if (xe->type != AWM_EV_ENTER && xe->type != AWM_EV_NONE &&
